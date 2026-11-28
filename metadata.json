@@ -1,0 +1,6 @@
+{
+  "name": "Iron Will",
+  "description": "Personal habit tracker and self-discipline app with a live persistent streak timer, goals, progress journal, achievements, and customizable dark themes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

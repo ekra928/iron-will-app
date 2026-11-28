@@ -1,0 +1,405 @@
+package com.example.ui
+
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoStories
+import androidx.compose.material.icons.outlined.EmojiEvents
+import androidx.compose.material.icons.outlined.Flag
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.rounded.AutoStories
+import androidx.compose.material.icons.rounded.EmojiEvents
+import androidx.compose.material.icons.rounded.Flag
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavDestination.Companion.hierarchy
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import com.example.ui.components.AtmosphericBackground
+import com.example.ui.screens.AchievementsScreen
+import com.example.ui.screens.CalendarHeatmapScreen
+import com.example.ui.screens.DisciplineLevelsScreen
+import com.example.ui.screens.GoalScreen
+import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.ProgressReportScreen
+import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.StoryScreen
+import com.example.ui.theme.IronWillTheme
+import com.example.ui.theme.LocalAppPalette
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
+
+object Routes {
+    const val HOME = "home"
+    const val GOAL = "goal"
+    const val STORY = "story"
+    const val ACHIEVEMENTS = "achievements"
+    const val SETTINGS = "settings"
+    const val DISCIPLINE_LEVELS = "discipline_levels"
+    const val CALENDAR_HEATMAP = "calendar_heatmap"
+    const val PROGRESS_REPORT = "progress_report"
+}
+
+private data class NavTab(
+    val route: String,
+    val label: String,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector,
+    val testTag: String
+)
+
+private val bottomNavTabs = listOf(
+    NavTab(Routes.HOME, "No Relapse", Icons.Rounded.Home, Icons.Outlined.Home, "nav_home"),
+    NavTab(Routes.GOAL, "Goal", Icons.Rounded.Flag, Icons.Outlined.Flag, "nav_goal"),
+    NavTab(Routes.STORY, "Story", Icons.Rounded.AutoStories, Icons.Outlined.AutoStories, "nav_story"),
+    NavTab(Routes.ACHIEVEMENTS, "Achievements", Icons.Rounded.EmojiEvents, Icons.Outlined.EmojiEvents, "nav_achievements"),
+    NavTab(Routes.SETTINGS, "Settings", Icons.Rounded.Settings, Icons.Outlined.Settings, "nav_settings")
+)
+
+@Composable
+fun IronWillApp(viewModel: IronWillViewModel) {
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                viewModel.onAppBackgrounded()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(uiState.snackbarMessage) {
+        val msg = uiState.snackbarMessage
+        if (msg != null) {
+            snackbarHostState.showSnackbar(msg)
+            viewModel.clearSnackbar()
+        }
+    }
+
+    IronWillTheme(palette = uiState.themePalette) {
+        val navController = rememberNavController()
+        val navBackStackEntry by navController.currentBackStackEntryAsState()
+        val currentDestination = navBackStackEntry?.destination
+        val palette = LocalAppPalette.current
+        val showChrome = currentDestination?.route !in setOf(
+            Routes.DISCIPLINE_LEVELS,
+            Routes.CALENDAR_HEATMAP,
+            Routes.PROGRESS_REPORT
+        )
+
+        fun navigateToTab(route: String) {
+            navController.navigate(route) {
+                popUpTo(navController.graph.findStartDestination().id) {
+                    saveState = true
+                }
+                launchSingleTop = true
+                restoreState = true
+            }
+        }
+
+        AtmosphericBackground {
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val useNavigationRail = maxWidth >= 600.dp
+
+                Scaffold(
+                    containerColor = Color.Transparent,
+                    contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                    snackbarHost = {
+                        SnackbarHost(hostState = snackbarHostState)
+                    },
+                    bottomBar = {
+                        if (showChrome && !useNavigationRail) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                HorizontalDivider(
+                                    color = Color.White.copy(alpha = 0.08f),
+                                    thickness = 1.dp
+                                )
+                                NavigationBar(
+                                    containerColor = palette.navBarBg.copy(alpha = 0.96f),
+                                    contentColor = TextPrimary,
+                                    windowInsets = WindowInsets.navigationBars,
+                                    tonalElevation = 0.dp
+                                ) {
+                                    bottomNavTabs.forEach { tab ->
+                                        val selected = currentDestination?.hierarchy?.any {
+                                            it.route == tab.route
+                                        } == true
+                                        NavigationBarItem(
+                                            selected = selected,
+                                            onClick = { navigateToTab(tab.route) },
+                                            modifier = Modifier.testTag(tab.testTag),
+                                            icon = {
+                                                Icon(
+                                                    imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                                    contentDescription = tab.label
+                                                )
+                                            },
+                                            label = {
+                                                Text(
+                                                    text = tab.label,
+                                                    fontSize = 10.sp,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            },
+                                            colors = NavigationBarItemDefaults.colors(
+                                                selectedIconColor = palette.primaryAccent,
+                                                selectedTextColor = palette.secondaryAccent,
+                                                indicatorColor = palette.primaryAccent.copy(alpha = 0.18f),
+                                                unselectedIconColor = TextSecondary,
+                                                unselectedTextColor = TextSecondary
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                ) { innerPadding ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(innerPadding)
+                    ) {
+                        if (showChrome && useNavigationRail) {
+                            NavigationRail(
+                                containerColor = palette.navBarBg.copy(alpha = 0.95f),
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .statusBarsPadding()
+                            ) {
+                                bottomNavTabs.forEach { tab ->
+                                    val selected = currentDestination?.hierarchy?.any {
+                                        it.route == tab.route
+                                    } == true
+                                    NavigationRailItem(
+                                        selected = selected,
+                                        onClick = { navigateToTab(tab.route) },
+                                        modifier = Modifier.testTag(tab.testTag),
+                                        icon = {
+                                            Icon(
+                                                imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                                contentDescription = tab.label
+                                            )
+                                        },
+                                        label = {
+                                            Text(
+                                                text = tab.label,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        },
+                                        colors = NavigationRailItemDefaults.colors(
+                                            selectedIconColor = palette.primaryAccent,
+                                            selectedTextColor = palette.secondaryAccent,
+                                            indicatorColor = palette.primaryAccent.copy(alpha = 0.18f),
+                                            unselectedIconColor = TextSecondary,
+                                            unselectedTextColor = TextSecondary
+                                        )
+                                    )
+                                }
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .statusBarsPadding()
+                        ) {
+                            NavHost(
+                                navController = navController,
+                                startDestination = Routes.HOME,
+                                enterTransition = { fadeIn(tween(220)) },
+                                exitTransition = { fadeOut(tween(180)) }
+                            ) {
+                                composable(Routes.HOME) {
+                                    HomeScreen(
+                                        uiState = uiState,
+                                        onOpenAchievements = { navigateToTab(Routes.ACHIEVEMENTS) },
+                                        onOpenDisciplineLevels = {
+                                            navController.navigate(Routes.DISCIPLINE_LEVELS)
+                                        },
+                                        onOpenCalendar = {
+                                            navController.navigate(Routes.CALENDAR_HEATMAP)
+                                        },
+                                        onOpenReports = {
+                                            navController.navigate(Routes.PROGRESS_REPORT)
+                                        },
+                                        onResetStreak = { note -> viewModel.resetStreak(note) },
+                                        onCustomizeBadge = { label, iconId ->
+                                            viewModel.setBadge(label, iconId)
+                                        },
+                                        onShowMessage = { msg -> viewModel.showMessage(msg) }
+                                    )
+                                }
+
+                                composable(Routes.GOAL) {
+                                    GoalScreen(
+                                        uiState = uiState,
+                                        onSelectGoal = { days, title ->
+                                            viewModel.setActiveGoal(days, title)
+                                        },
+                                        onUpdateMilestoneTitle = { title ->
+                                            viewModel.setPersonalMilestoneTitle(title)
+                                        },
+                                        onAddCustomGoal = { days, title, desc ->
+                                            viewModel.addCustomGoal(days, title, desc)
+                                        },
+                                        onDeleteCustomGoal = { id ->
+                                            viewModel.deleteGoal(id)
+                                        }
+                                    )
+                                }
+
+                                composable(Routes.STORY) {
+                                    StoryScreen(
+                                        uiState = uiState,
+                                        onAddJournalEntry = { title, content, category, mood ->
+                                            viewModel.addJournalEntry(title, content, category, mood)
+                                        },
+                                        onUpdateJournalEntry = { entry ->
+                                            viewModel.updateJournalEntry(entry)
+                                        },
+                                        onDeleteJournalEntry = { id ->
+                                            viewModel.deleteJournalEntry(id)
+                                        },
+                                        onDeleteStreakRecord = { id ->
+                                            viewModel.deleteStreakRecord(id)
+                                        },
+                                        onVerifyPin = { pin -> viewModel.verifyAndUnlockJournalPin(pin) },
+                                        onBiometricUnlocked = { viewModel.markJournalBiometricUnlocked() },
+                                        onLockNow = { viewModel.lockJournalManually() },
+                                        onOpenCalendar = {
+                                            navController.navigate(Routes.CALENDAR_HEATMAP)
+                                        },
+                                        onOpenReports = {
+                                            navController.navigate(Routes.PROGRESS_REPORT)
+                                        },
+                                        onShowMessage = { msg -> viewModel.showMessage(msg) }
+                                    )
+                                }
+
+                                composable(Routes.ACHIEVEMENTS) {
+                                    AchievementsScreen(uiState = uiState)
+                                }
+
+                                composable(Routes.SETTINGS) {
+                                    SettingsScreen(
+                                        uiState = uiState,
+                                        onSelectTheme = { id -> viewModel.setTheme(id) },
+                                        onUpdateQuote = { quote -> viewModel.setCustomQuote(quote) },
+                                        onCustomizeBadge = { label, iconId ->
+                                            viewModel.setBadge(label, iconId)
+                                        },
+                                        onUpdateStartDate = { millis ->
+                                            viewModel.updateStreakStartDate(millis)
+                                        },
+                                        onSetReminder = { enabled, hour, minute ->
+                                            viewModel.setReminder(enabled, hour, minute)
+                                        },
+                                        onSendTestNotification = {
+                                            viewModel.sendTestNotification()
+                                        },
+                                        onEnableJournalLock = { pin ->
+                                            viewModel.enableJournalLockWithPin(pin)
+                                        },
+                                        onUpdateJournalPin = { pin ->
+                                            viewModel.updateJournalPin(pin)
+                                        },
+                                        onDisableJournalLock = {
+                                            viewModel.disableJournalLock()
+                                        },
+                                        onSetJournalBiometric = { enabled ->
+                                            viewModel.setJournalBiometricEnabled(enabled)
+                                        },
+                                        onSetJournalLockTimeout = { minutes ->
+                                            viewModel.setJournalLockTimeoutMinutes(minutes)
+                                        },
+                                        onExportBackup = { viewModel.exportBackupJson() },
+                                        onImportBackup = { json -> viewModel.importBackupJson(json) },
+                                        onResetAllData = { viewModel.resetAllData() },
+                                        onShowMessage = { msg -> viewModel.showMessage(msg) }
+                                    )
+                                }
+
+                                composable(Routes.DISCIPLINE_LEVELS) {
+                                    DisciplineLevelsScreen(
+                                        uiState = uiState,
+                                        onBack = { navController.popBackStack() }
+                                    )
+                                }
+
+                                composable(Routes.CALENDAR_HEATMAP) {
+                                    CalendarHeatmapScreen(
+                                        uiState = uiState,
+                                        onBack = { navController.popBackStack() }
+                                    )
+                                }
+
+                                composable(Routes.PROGRESS_REPORT) {
+                                    ProgressReportScreen(
+                                        uiState = uiState,
+                                        onBack = { navController.popBackStack() }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Iron Will</string>
+    <string name="app_subtitle">No Relapse</string>
+    <string name="default_motivational_title">All The Pain, All The Gain</string>
+    <string name="default_badge_label">Firm Believer</string>
+    <string name="default_milestone_title">Forge Unbreakable Focus</string>
+    <string name="nav_home">No Relapse</string>
+    <string name="nav_goal">Goal</string>
+    <string name="nav_story">Story</string>
+    <string name="nav_achievements">Achievements</string>
+    <string name="nav_settings">Settings</string>
+    <string name="it_has_been">It has been</string>
+    <string name="hours_label">Hours</string>
+    <string name="minutes_label">Minutes</string>
+    <string name="seconds_label">Seconds</string>
+    <string name="reset_streak_title">Reset Your Streak?</string>
+    <string name="reset_streak_message">Your current progress will be archived into your Story history and your timer will restart from zero. Stay honest with yourself.</string>
+    <string name="notification_channel_reminders">Daily Discipline Reminders</string>
+    <string name="notification_channel_milestones">Milestones &amp; Achievements</string>
+    <string name="widget_description">Displays your live Iron Will streak, discipline level, goal progress, and quote.</string>
+</resources>

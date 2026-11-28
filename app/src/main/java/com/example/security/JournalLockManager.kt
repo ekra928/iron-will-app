@@ -68,7 +68,17 @@ object JournalLockManager {
                 manager.canAuthenticate() == BiometricManager.BIOMETRIC_SUCCESS
             }
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.P -> {
-                context.packageManager.hasSystemFeature(PackageManager.FEATURE_FINGERPRINT)
+                if (!context.packageManager.hasSystemFeature(PackageManager.FEATURE_FINGERPRINT)) {
+                    return false
+                }
+                @Suppress("DEPRECATION")
+                val fingerprintManager = context.getSystemService(
+                    android.hardware.fingerprint.FingerprintManager::class.java
+                ) ?: return false
+                runCatching {
+                    @Suppress("DEPRECATION")
+                    fingerprintManager.isHardwareDetected && fingerprintManager.hasEnrolledFingerprints()
+                }.getOrDefault(false)
             }
             else -> false
         }
@@ -87,51 +97,63 @@ object JournalLockManager {
             return null
         }
 
-        val hostContext = findActivity(context) ?: context
-        val executor = ContextCompat.getMainExecutor(hostContext)
+        val hostActivity = findActivity(context)
+        if (hostActivity == null || hostActivity.isFinishing || hostActivity.isDestroyed) {
+            onFallbackToPin()
+            return null
+        }
+
+        val executor = ContextCompat.getMainExecutor(hostActivity)
         val cancellationSignal = CancellationSignal()
 
-        val prompt = BiometricPrompt.Builder(hostContext)
-            .setTitle(title)
-            .setSubtitle(subtitle)
-            .setNegativeButton("Use PIN", executor) { _, _ ->
-                onFallbackToPin()
-            }
-            .build()
-
-        prompt.authenticate(
-            cancellationSignal,
-            executor,
-            object : BiometricPrompt.AuthenticationCallback() {
-                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult?) {
-                    super.onAuthenticationSucceeded(result)
-                    onSuccess()
+        return runCatching {
+            val prompt = BiometricPrompt.Builder(hostActivity)
+                .setTitle(title)
+                .setSubtitle(subtitle)
+                .setNegativeButton("Use PIN", executor) { _, _ ->
+                    onFallbackToPin()
                 }
+                .build()
 
-                override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
-                    super.onAuthenticationError(errorCode, errString)
-                    when (errorCode) {
-                        BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED,
-                        BiometricPrompt.BIOMETRIC_ERROR_CANCELED,
-                        BiometricPrompt.BIOMETRIC_ERROR_NO_BIOMETRICS,
-                        BiometricPrompt.BIOMETRIC_ERROR_HW_UNAVAILABLE,
-                        BiometricPrompt.BIOMETRIC_ERROR_HW_NOT_PRESENT -> onFallbackToPin()
-                        BiometricPrompt.BIOMETRIC_ERROR_LOCKOUT,
-                        BiometricPrompt.BIOMETRIC_ERROR_LOCKOUT_PERMANENT -> {
-                            onError("Biometrics temporarily locked. Use your 4-digit PIN.")
-                            onFallbackToPin()
+            prompt.authenticate(
+                cancellationSignal,
+                executor,
+                object : BiometricPrompt.AuthenticationCallback() {
+                    override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult?) {
+                        super.onAuthenticationSucceeded(result)
+                        onSuccess()
+                    }
+
+                    override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
+                        super.onAuthenticationError(errorCode, errString)
+                        when (errorCode) {
+                            BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED,
+                            BiometricPrompt.BIOMETRIC_ERROR_CANCELED,
+                            BiometricPrompt.BIOMETRIC_ERROR_NO_BIOMETRICS,
+                            BiometricPrompt.BIOMETRIC_ERROR_HW_UNAVAILABLE,
+                            BiometricPrompt.BIOMETRIC_ERROR_HW_NOT_PRESENT -> onFallbackToPin()
+                            BiometricPrompt.BIOMETRIC_ERROR_LOCKOUT,
+                            BiometricPrompt.BIOMETRIC_ERROR_LOCKOUT_PERMANENT -> {
+                                onError("Biometrics temporarily locked. Use your 4-digit PIN.")
+                                onFallbackToPin()
+                            }
+                            else -> onError(errString?.toString() ?: "Biometric authentication failed. Use your PIN.")
                         }
-                        else -> onError(errString?.toString() ?: "Biometric authentication failed. Use your PIN.")
+                    }
+
+                    override fun onAuthenticationFailed() {
+                        super.onAuthenticationFailed()
+                        onError("Biometric not recognized. Try again or use PIN.")
                     }
                 }
-
-                override fun onAuthenticationFailed() {
-                    super.onAuthenticationFailed()
-                    onError("Biometric not recognized. Try again or use PIN.")
-                }
-            }
-        )
-        return cancellationSignal
+            )
+            cancellationSignal
+        }.getOrElse {
+            cancellationSignal.cancel()
+            onError("Biometric prompt unavailable on this device. Use your 4-digit PIN.")
+            onFallbackToPin()
+            null
+        }
     }
 
     /**

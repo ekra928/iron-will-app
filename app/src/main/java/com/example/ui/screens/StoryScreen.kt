@@ -255,6 +255,23 @@ fun StoryScreen(
                     }
                     Spacer(modifier = Modifier.height(8.dp))
 
+                    if (uiState.unrecoverableJournalCount > 0) {
+                        GlassCard(elevated = true) {
+                            Text(
+                                text = "${uiState.unrecoverableJournalCount} encrypted journal entry/entries unavailable",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = palette.secondaryAccent
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "The Android Keystore key for those entries is missing or corrupted, so they cannot be decrypted on this installation. Restore from a previously exported JSON backup in Settings to recover them.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                    }
+
                     if (filteredJournal.isEmpty()) {
                         EmptyStoryPlaceholder(
                             icon = Icons.Rounded.AutoStories,

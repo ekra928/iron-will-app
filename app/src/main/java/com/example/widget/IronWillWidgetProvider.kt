@@ -40,18 +40,22 @@ class IronWillWidgetProvider : AppWidgetProvider() {
 
     companion object {
         fun updateAllWidgets(context: Context) {
+            CoroutineScope(Dispatchers.IO).launch {
+                updateAllWidgetsNow(context)
+            }
+        }
+
+        suspend fun updateAllWidgetsNow(context: Context) {
             val appContext = context.applicationContext
             val manager = AppWidgetManager.getInstance(appContext)
             val component = ComponentName(appContext, IronWillWidgetProvider::class.java)
             val ids = manager.getAppWidgetIds(component)
             if (ids.isEmpty()) return
 
-            CoroutineScope(Dispatchers.IO).launch {
-                val settings = UserPreferencesRepository(appContext).getSnapshot()
-                val views = buildRemoteViews(appContext, settings)
-                ids.forEach { id ->
-                    manager.updateAppWidget(id, views)
-                }
+            val settings = UserPreferencesRepository(appContext).getSnapshot()
+            val views = buildRemoteViews(appContext, settings)
+            ids.forEach { id ->
+                manager.updateAppWidget(id, views)
             }
         }
 

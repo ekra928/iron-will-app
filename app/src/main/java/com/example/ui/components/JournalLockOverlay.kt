@@ -75,6 +75,7 @@ fun JournalLockGate(
 
     var enteredPin by rememberSaveable { mutableStateOf("") }
     var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
+    var hasAutoPromptedBiometric by rememberSaveable { mutableStateOf(false) }
     var isVerifying by remember { mutableStateOf(false) }
     var activeSignal by remember { mutableStateOf<CancellationSignal?>(null) }
 
@@ -98,7 +99,8 @@ fun JournalLockGate(
     }
 
     LaunchedEffect(biometricEnabled, biometricSupported, pinLockoutRemainingSeconds) {
-        if (biometricEnabled && biometricSupported && pinLockoutRemainingSeconds == 0) {
+        if (biometricEnabled && biometricSupported && pinLockoutRemainingSeconds == 0 && !hasAutoPromptedBiometric) {
+            hasAutoPromptedBiometric = true
             launchBiometric()
         }
     }

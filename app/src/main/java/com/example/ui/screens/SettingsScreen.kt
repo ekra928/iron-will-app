@@ -81,6 +81,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.repository.ExportBackupResult
 import com.example.domain.DisciplineCatalog
 import com.example.notifications.NotificationHelper
 import com.example.security.JournalLockManager
@@ -93,13 +94,16 @@ import com.example.ui.theme.LocalAppPalette
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.util.ClipboardHelper
+import java.io.IOException
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private enum class PendingSensitiveAction {
     DISABLE_LOCK,
@@ -124,7 +128,7 @@ fun SettingsScreen(
     onDisableJournalLock: () -> Unit,
     onSetJournalBiometric: (Boolean) -> Unit,
     onSetJournalLockTimeout: (Int) -> Unit,
-    onExportBackup: suspend () -> String,
+    onExportBackup: suspend () -> ExportBackupResult,
     onImportBackup: (String) -> Unit,
     onResetAllData: () -> Unit,
     onVerifyPin: suspend (String) -> Boolean,
@@ -148,6 +152,7 @@ fun SettingsScreen(
     var showResetAllDialog by rememberSaveable { mutableStateOf(false) }
     var showPasteBackupDialog by rememberSaveable { mutableStateOf(false) }
     var pasteBackupInput by rememberSaveable { mutableStateOf("") }
+    var showRecoveryGuideDialog by rememberSaveable { mutableStateOf(false) }
     var showPrivacyDialog by rememberSaveable { mutableStateOf(false) }
     var showAboutDialog by rememberSaveable { mutableStateOf(false) }
     var pendingSensitiveAction by rememberSaveable { mutableStateOf<PendingSensitiveAction?>(null) }
@@ -168,14 +173,28 @@ fun SettingsScreen(
         if (uri != null) {
             scope.launch {
                 runCatching {
-                    val json = onExportBackup()
-                    context.contentResolver.openOutputStream(uri)?.use { out ->
-                        out.write(json.toByteArray(Charsets.UTF_8))
+                    val exportResult = onExportBackup()
+                    withContext(Dispatchers.IO) {
+                        val outStream = context.contentResolver.openOutputStream(uri)
+                            ?: throw IOException("Unable to open selected file for writing.")
+                        outStream.use { out ->
+                            out.write(exportResult.json.toByteArray(Charsets.UTF_8))
+                            out.flush()
+                        }
                     }
-                }.onSuccess {
-                    onShowMessage("Progress backup exported successfully.")
-                }.onFailure {
-                    onShowMessage("Failed to export backup: ${it.localizedMessage}")
+                    exportResult
+                }.onSuccess { result ->
+                    if (result.unrecoverableJournalCount > 0) {
+                        onShowMessage(
+                            "Backup exported (${result.exportedJournalCount} entries saved; ${result.unrecoverableJournalCount} unreadable entries omitted)."
+                        )
+                    } else {
+                        onShowMessage(
+                            "Backup exported (${result.exportedJournalCount} journal entries saved). Store this file securely."
+                        )
+                    }
+                }.onFailure { err ->
+                    onShowMessage("Failed to export backup: ${err.localizedMessage ?: "Write error"}")
                 }
             }
         }
@@ -187,17 +206,34 @@ fun SettingsScreen(
         if (uri != null) {
             scope.launch {
                 runCatching {
-                    context.contentResolver.openInputStream(uri)?.use { input ->
-                        input.bufferedReader().readText()
-                    } ?: ""
+                    withContext(Dispatchers.IO) {
+                        val inStream = context.contentResolver.openInputStream(uri)
+                            ?: throw IOException("Unable to open selected backup file.")
+                        inStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                            val maxChars = 10_000_001
+                            val sb = StringBuilder()
+                            val buffer = CharArray(8192)
+                            while (true) {
+                                val read = reader.read(buffer)
+                                if (read == -1) break
+                                if (sb.length + read > maxChars) {
+                                    throw IllegalArgumentException("Backup file exceeds maximum supported 10 MB limit.")
+                                }
+                                sb.appendRange(buffer, 0, read)
+                            }
+                            sb.toString()
+                        }
+                    }
                 }.onSuccess { json ->
                     if (json.isNotBlank()) {
                         onImportBackup(json)
                     } else {
-                        onShowMessage("Selected backup file is empty.")
+                        onShowMessage("Restore failed (existing data untouched): Selected backup file is empty.")
                     }
-                }.onFailure {
-                    onShowMessage("Failed to read backup file.")
+                }.onFailure { err ->
+                    onShowMessage(
+                        "Restore failed (existing data untouched): ${err.localizedMessage ?: "Failed to read backup file."}"
+                    )
                 }
             }
         }
@@ -584,11 +620,25 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.titleMedium,
                         color = TextPrimary
                     )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Export a JSON backup before uninstalling, clearing app data, or switching devices. Android Keystore encryption keys are permanently erased when the app is uninstalled.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                    if (uiState.unrecoverableJournalCount > 0) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "${uiState.unrecoverableJournalCount} encrypted journal entry/entries cannot be decrypted (Keystore key missing). Restore from a saved JSON backup to recover them.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = DangerCrimson
+                        )
+                    }
                     Spacer(modifier = Modifier.height(8.dp))
                     SettingsActionRow(
                         icon = Icons.Rounded.Upload,
                         title = "Export Progress Backup",
-                        subtitle = "Save streak, journal, goals & settings as JSON",
+                        subtitle = "Save streak, journal, goals & settings as portable JSON",
                         onClick = {
                             if (uiState.settings.journalLockEnabled && !uiState.isJournalUnlocked) {
                                 pendingSensitiveAction = PendingSensitiveAction.EXPORT_BACKUP
@@ -601,22 +651,28 @@ fun SettingsScreen(
                     SettingsActionRow(
                         icon = Icons.Rounded.Download,
                         title = "Restore From Backup",
-                        subtitle = "Import a previously saved Iron Will JSON file",
+                        subtitle = "Import and validate an Iron Will JSON backup",
                         onClick = { importLauncher.launch(arrayOf("application/json", "*/*")) },
                         testTag = "settings_restore_row"
                     )
                     SettingsActionRow(
                         icon = Icons.Rounded.ContentCopy,
                         title = "Copy Backup JSON",
-                        subtitle = "Copy full backup data directly to clipboard",
+                        subtitle = "Copy portable backup JSON directly to clipboard",
                         onClick = {
                             if (uiState.settings.journalLockEnabled && !uiState.isJournalUnlocked) {
                                 pendingSensitiveAction = PendingSensitiveAction.COPY_BACKUP
                             } else {
                                 scope.launch {
-                                    val json = onExportBackup()
-                                    ClipboardHelper.copyText(context, "Iron Will Backup", json)
-                                    onShowMessage("Backup JSON copied to clipboard.")
+                                    val result = onExportBackup()
+                                    ClipboardHelper.copyText(context, "Iron Will Backup", result.json)
+                                    if (result.unrecoverableJournalCount > 0) {
+                                        onShowMessage(
+                                            "Copied JSON (${result.exportedJournalCount} entries; ${result.unrecoverableJournalCount} unreadable entries omitted)."
+                                        )
+                                    } else {
+                                        onShowMessage("Backup JSON copied (${result.exportedJournalCount} journal entries).")
+                                    }
                                 }
                             }
                         },
@@ -633,9 +689,16 @@ fun SettingsScreen(
                         testTag = "settings_paste_backup_row"
                     )
                     SettingsActionRow(
+                        icon = Icons.Rounded.Key,
+                        title = "Journal Recovery & Encryption Guide",
+                        subtitle = "Understand Keystore security and pre-uninstall backups",
+                        onClick = { showRecoveryGuideDialog = true },
+                        testTag = "settings_recovery_guide_row"
+                    )
+                    SettingsActionRow(
                         icon = Icons.Rounded.DeleteForever,
                         title = "Reset All Data",
-                        subtitle = "Erase streak history, journal entries, and settings",
+                        subtitle = "Erase streak history, encrypted journal entries & settings",
                         tint = DangerCrimson,
                         onClick = {
                             if (uiState.settings.journalLockEnabled && !uiState.isJournalUnlocked) {
@@ -890,7 +953,7 @@ fun SettingsScreen(
             textContentColor = TextSecondary,
             title = { Text("Erase All Data?") },
             text = {
-                Text("This permanently deletes all streak history, journal notes, custom goals, and resets your timer to now. Consider exporting a JSON backup first.")
+                Text("This permanently deletes all streak history, encrypted journal entries, custom goals, and resets your timer to now. Without a previously exported JSON backup, deleted journal entries cannot be recovered. Consider exporting a JSON backup first.")
             },
             confirmButton = {
                 Button(
@@ -911,6 +974,29 @@ fun SettingsScreen(
         )
     }
 
+    // RECOVERY GUIDE DIALOG
+    if (showRecoveryGuideDialog) {
+        AlertDialog(
+            onDismissRequest = { showRecoveryGuideDialog = false },
+            containerColor = palette.surfaceCardElevated,
+            titleContentColor = TextPrimary,
+            textContentColor = TextSecondary,
+            title = { Text("Journal Encryption & Recovery") },
+            text = {
+                Text(
+                    "• On-Device Encryption: Every Private Journal entry is encrypted in local Room storage using AES-256-GCM backed by Android Keystore.\n\n" +
+                        "• Uninstall / Clear Data Warning: Android Keystore keys stay bound to this installation on this device. Uninstalling the app, clearing app storage, or wiping your phone permanently destroys the Keystore key—encrypted entries cannot be recovered afterward without a prior JSON export.\n\n" +
+                        "• Safe Recovery Workflow: Use 'Export Progress Backup' regularly and before uninstalling or switching devices. Store exported JSON files in a secure location (such as an encrypted vault), as exported backups are portable across devices."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { showRecoveryGuideDialog = false }) {
+                    Text("Understood", color = palette.primaryAccent)
+                }
+            }
+        )
+    }
+
     // PRIVACY DIALOG
     if (showPrivacyDialog) {
         AlertDialog(
@@ -921,7 +1007,7 @@ fun SettingsScreen(
             title = { Text("Privacy First") },
             text = {
                 Text(
-                    "Iron Will – No Relapse operates 100% offline. Your streak timestamps, journal entries, and goals are stored privately on your device using Android Room and DataStore. Zero analytics, zero ads, and no account required."
+                    "Iron Will – No Relapse operates 100% offline. Private Journal entries are encrypted at rest with AES-256-GCM via Android Keystore, PINs are salted with PBKDF2, and Android cloud auto-backup is disabled (allowBackup=false).\n\nBecause your Keystore key never leaves this device, uninstalling or clearing app data permanently destroys access unless you first export a JSON backup."
                 )
             },
             confirmButton = {
@@ -1001,9 +1087,15 @@ fun SettingsScreen(
                     PendingSensitiveAction.EXPORT_BACKUP -> exportLauncher.launch("iron_will_backup.json")
                     PendingSensitiveAction.COPY_BACKUP -> {
                         scope.launch {
-                            val json = onExportBackup()
-                            ClipboardHelper.copyText(context, "Iron Will Backup", json)
-                            onShowMessage("Backup JSON copied to clipboard.")
+                            val result = onExportBackup()
+                            ClipboardHelper.copyText(context, "Iron Will Backup", result.json)
+                            if (result.unrecoverableJournalCount > 0) {
+                                onShowMessage(
+                                    "Copied JSON (${result.exportedJournalCount} entries; ${result.unrecoverableJournalCount} unreadable entries omitted)."
+                                )
+                            } else {
+                                onShowMessage("Backup JSON copied (${result.exportedJournalCount} journal entries).")
+                            }
                         }
                     }
                     PendingSensitiveAction.RESET_ALL -> showResetAllDialog = true

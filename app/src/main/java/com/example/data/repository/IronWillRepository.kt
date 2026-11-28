@@ -13,11 +13,25 @@ import com.example.data.preferences.SettingsStore
 import com.example.data.preferences.UserSettings
 import com.example.domain.DisciplineCatalog
 import com.example.domain.ElapsedStreakTime
+import com.example.security.DecryptionResult
 import com.example.security.JournalCryptoManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+
+data class ExportBackupResult(
+    val json: String,
+    val exportedJournalCount: Int,
+    val unrecoverableJournalCount: Int
+)
+
+data class ImportBackupSummary(
+    val streakCount: Int,
+    val journalCount: Int,
+    val goalCount: Int,
+    val dailyScoreCount: Int
+)
 
 class IronWillRepository(
     private val streakRecordDao: StreakRecordDao,
@@ -30,8 +44,11 @@ class IronWillRepository(
 ) {
     val userSettings: Flow<UserSettings> = preferences.userSettings
     val streakHistory: Flow<List<StreakRecordEntity>> = streakRecordDao.getAllRecords()
-    val journalEntries: Flow<List<JournalEntryEntity>> = journalDao.getAllEntries()
+    private val rawJournalEntries: Flow<List<JournalEntryEntity>> = journalDao.getAllEntries()
+    val journalEntries: Flow<List<JournalEntryEntity>> = rawJournalEntries
         .map { list -> list.map(::decryptEntry) }
+    val unrecoverableJournalCount: Flow<Int> = rawJournalEntries
+        .map { list -> list.count(::isEntryUnrecoverable) }
     val goals: Flow<List<GoalMilestoneEntity>> = goalDao.getAllGoals()
     val dailyScores: Flow<List<DailyScoreEntity>> = dailyScoreDao.getAllScores()
 
@@ -191,23 +208,48 @@ class IronWillRepository(
         preferences.resetAll()
     }
 
-    suspend fun exportBackupJson(): String {
+    suspend fun exportBackupJson(): String = exportBackupDetails().json
+
+    suspend fun exportBackupDetails(): ExportBackupResult = withContext(Dispatchers.Default) {
         val settings = preferences.getSnapshot()
         val history = streakRecordDao.getAllRecordsSnapshot()
-        val entries = journalDao.getAllEntriesSnapshot().map(::decryptEntry)
+        val rawEntries = journalDao.getAllEntriesSnapshot()
+        val portableEntries = mutableListOf<JournalEntryEntity>()
+        var unrecoverableCount = 0
+
+        rawEntries.forEach { entry ->
+            val titleResult = journalCrypto.decrypt(entry.title)
+            val contentResult = journalCrypto.decrypt(entry.content)
+            if (titleResult is DecryptionResult.Success && contentResult is DecryptionResult.Success) {
+                portableEntries.add(
+                    entry.copy(
+                        title = titleResult.plaintext,
+                        content = contentResult.plaintext
+                    )
+                )
+            } else {
+                unrecoverableCount++
+            }
+        }
+
         val goalsList = goalDao.getAllGoalsSnapshot()
         val scoresList = dailyScoreDao.getAllScoresSnapshot()
 
-        return BackupValidator.serializeBackup(
+        val json = BackupValidator.serializeBackup(
             settings = settings,
             streakHistory = history,
-            journalEntries = entries,
+            journalEntries = portableEntries,
             goals = goalsList,
             dailyScores = scoresList
         )
+        ExportBackupResult(
+            json = json,
+            exportedJournalCount = portableEntries.size,
+            unrecoverableJournalCount = unrecoverableCount
+        )
     }
 
-    suspend fun importBackupJson(jsonString: String): Result<Unit> {
+    suspend fun importBackupJson(jsonString: String): Result<ImportBackupSummary> {
         return runCatching {
             val currentSettings = preferences.getSnapshot()
             // 1. Validate complete backup payload BEFORE touching any database or DataStore state
@@ -216,10 +258,17 @@ class IronWillRepository(
                 currentSettings = currentSettings
             )
 
-            // 2. Encrypt journal entries before entering database transaction
-            val encryptedEntries = validated.journalEntries.map(::encryptEntry)
+            // 2. Reject backups containing foreign encrypted journal envelopes that cannot be decrypted
+            val normalizedEntries = validated.journalEntries.map { entry ->
+                val resolvedTitle = resolveImportedJournalField(entry.title)
+                val resolvedContent = resolveImportedJournalField(entry.content)
+                entry.copy(title = resolvedTitle, content = resolvedContent)
+            }
 
-            // 3. Apply all Room updates atomically inside a single transaction
+            // 3. Encrypt journal entries using this device's Keystore key before database transaction
+            val encryptedEntries = normalizedEntries.map(::encryptEntry)
+
+            // 4. Apply all Room updates atomically inside a single transaction
             runInTransaction {
                 streakRecordDao.deleteAllRecords()
                 journalDao.deleteAllEntries()
@@ -238,9 +287,32 @@ class IronWillRepository(
                 validated.dailyScores.forEach { dailyScoreDao.upsertScore(it) }
             }
 
-            // 4. Commit preferences only after Room transaction succeeds
+            // 5. Commit preferences only after Room transaction succeeds
             preferences.restoreSettings(validated.settings)
+
+            ImportBackupSummary(
+                streakCount = validated.streakHistory.size,
+                journalCount = encryptedEntries.size,
+                goalCount = validated.goals.size,
+                dailyScoreCount = validated.dailyScores.size
+            )
         }
+    }
+
+    private fun resolveImportedJournalField(value: String): String {
+        if (!journalCrypto.isEncrypted(value)) return value
+        return when (val result = journalCrypto.decrypt(value)) {
+            is DecryptionResult.Success -> result.plaintext
+            is DecryptionResult.Failure -> throw IllegalArgumentException(
+                "Backup contains encrypted journal entries bound to a different Android Keystore key that cannot be decrypted."
+            )
+        }
+    }
+
+    private fun isEntryUnrecoverable(entry: JournalEntryEntity): Boolean {
+        val titleOk = journalCrypto.decrypt(entry.title) is DecryptionResult.Success
+        val contentOk = journalCrypto.decrypt(entry.content) is DecryptionResult.Success
+        return !titleOk || !contentOk
     }
 
     private fun encryptEntry(entry: JournalEntryEntity): JournalEntryEntity {
@@ -251,9 +323,18 @@ class IronWillRepository(
     }
 
     private fun decryptEntry(entry: JournalEntryEntity): JournalEntryEntity {
-        return entry.copy(
-            title = journalCrypto.decryptOrFallback(entry.title),
-            content = journalCrypto.decryptOrFallback(entry.content, "")
-        )
+        val titleRes = journalCrypto.decrypt(entry.title)
+        val contentRes = journalCrypto.decrypt(entry.content)
+        return if (titleRes is DecryptionResult.Success && contentRes is DecryptionResult.Success) {
+            entry.copy(
+                title = titleRes.plaintext,
+                content = contentRes.plaintext
+            )
+        } else {
+            entry.copy(
+                title = "[Encrypted — Keystore Key Unavailable]",
+                content = "This entry cannot be decrypted because the Android Keystore key for the original installation is missing or corrupted. Restore from a previously exported JSON backup to recover."
+            )
+        }
     }
 }

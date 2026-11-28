@@ -11,8 +11,8 @@ import kotlinx.coroutines.launch
 
 class BootCompletedReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
-        val action = intent?.action
-        if (action != Intent.ACTION_BOOT_COMPLETED && action != Intent.ACTION_MY_PACKAGE_REPLACED) {
+        val action = intent?.action ?: return
+        if (action !in SUPPORTED_ACTIONS) {
             return
         }
         val appContext = context.applicationContext
@@ -30,10 +30,19 @@ class BootCompletedReceiver : BroadcastReceiver() {
                         minute = settings.reminderMinute
                     )
                 }
-                IronWillWidgetProvider.updateAllWidgets(appContext)
+                IronWillWidgetProvider.updateAllWidgetsNow(appContext)
             } finally {
-                pendingResult.finish()
+                pendingResult?.finish()
             }
         }
+    }
+
+    companion object {
+        private val SUPPORTED_ACTIONS = setOf(
+            Intent.ACTION_BOOT_COMPLETED,
+            Intent.ACTION_MY_PACKAGE_REPLACED,
+            Intent.ACTION_TIMEZONE_CHANGED,
+            Intent.ACTION_TIME_CHANGED
+        )
     }
 }

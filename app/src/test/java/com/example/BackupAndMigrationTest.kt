@@ -492,4 +492,179 @@ class BackupAndMigrationTest {
         assertTrue(ddl.contains("PRIMARY KEY(`dateIso`)"))
         assertFalse(ddl.uppercase(Locale.US).contains("DROP TABLE"))
     }
+
+    @Test
+    fun backupExport_omitsUnrecoverableEntriesNonDestructivelyAndTracksCount() = runTest {
+        val currentCrypto = JournalCryptoManager(InMemoryAesKeyProvider())
+        val lostKeyCrypto = JournalCryptoManager(InMemoryAesKeyProvider())
+
+        val readableEntry = JournalEntryEntity(
+            id = 1L,
+            title = currentCrypto.encrypt("Readable Entry"),
+            content = currentCrypto.encrypt("Still intact with current key"),
+            category = "Victory",
+            mood = "Focused",
+            streakDaysAtTime = 10,
+            createdAtMillis = 1_700_010_000_000L
+        )
+        val unrecoverableEntry = JournalEntryEntity(
+            id = 2L,
+            title = lostKeyCrypto.encrypt("Lost Key Entry"),
+            content = lostKeyCrypto.encrypt("Bound to wiped Keystore"),
+            category = "Note",
+            mood = "Tested",
+            streakDaysAtTime = 2,
+            createdAtMillis = 1_700_005_000_000L
+        )
+
+        val journalDao = FakeJournalDao(listOf(readableEntry, unrecoverableEntry))
+        val repo = buildTransactionalRepository(
+            FakeSettingsStore(UserSettings(streakStartTimestampMillis = 1_700_000_000_000L)),
+            FakeStreakDao(),
+            journalDao,
+            FakeGoalDao(),
+            FakeDailyScoreDao(),
+            currentCrypto
+        )
+
+        assertEquals(1, repo.unrecoverableJournalCount.first())
+        val displayedEntries = repo.journalEntries.first()
+        assertEquals(2, displayedEntries.size)
+        assertEquals("[Encrypted — Keystore Key Unavailable]", displayedEntries[1].title)
+
+        // Original raw encrypted row in Room stays untouched (never discarded)
+        assertEquals(unrecoverableEntry.title, journalDao.getAllEntriesSnapshot()[1].title)
+
+        val exportDetails = repo.exportBackupDetails()
+        assertEquals(1, exportDetails.exportedJournalCount)
+        assertEquals(1, exportDetails.unrecoverableJournalCount)
+        assertTrue(exportDetails.json.contains("Readable Entry"))
+        assertFalse(exportDetails.json.contains("Keystore Key Unavailable"))
+    }
+
+    @Test
+    fun backupImport_rejectsForeignEncryptedJournalPayloadAndPreservesExistingData() = runTest {
+        val deviceCrypto = JournalCryptoManager(InMemoryAesKeyProvider())
+        val foreignCrypto = JournalCryptoManager(InMemoryAesKeyProvider())
+
+        val existingEntry = JournalEntryEntity(
+            id = 1L,
+            title = deviceCrypto.encrypt("Local Safe Entry"),
+            content = deviceCrypto.encrypt("Should stay untouched"),
+            category = "Note",
+            mood = "Calm",
+            streakDaysAtTime = 6,
+            createdAtMillis = 1_700_010_000_000L
+        )
+        val repo = buildTransactionalRepository(
+            FakeSettingsStore(UserSettings(streakStartTimestampMillis = 1_700_000_000_000L, customQuote = "Hold Fast")),
+            FakeStreakDao(),
+            FakeJournalDao(listOf(existingEntry)),
+            FakeGoalDao(),
+            FakeDailyScoreDao(),
+            deviceCrypto
+        )
+
+        val foreignCipher = foreignCrypto.encrypt("Secret from old install")
+        val foreignPayloadJson = """
+            {
+              "app": "IronWillNoRelapse",
+              "version": 2,
+              "settings": { "streakStartTimestampMillis": 1700000000000 },
+              "journalEntries": [
+                {
+                  "title": "$foreignCipher",
+                  "content": "Plain body",
+                  "category": "Note",
+                  "mood": "Focused",
+                  "streakDaysAtTime": 1,
+                  "createdAtMillis": 1700000000000
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val result = repo.importBackupJson(foreignPayloadJson)
+        assertTrue(result.isFailure)
+        assertTrue(result.exceptionOrNull()?.message?.contains("Keystore", ignoreCase = true) == true)
+        assertEquals("Hold Fast", repo.userSettings.first().customQuote)
+        assertEquals("Local Safe Entry", repo.journalEntries.first().single().title)
+    }
+
+    @Test
+    fun backupValidator_handlesWholeScientificNumbersRejectsFractionsAndReturnsSummary() = runTest {
+        val crypto = JournalCryptoManager(InMemoryAesKeyProvider())
+        val repo = buildTransactionalRepository(
+            FakeSettingsStore(UserSettings(streakStartTimestampMillis = 1_700_000_000_000L)),
+            FakeStreakDao(),
+            FakeJournalDao(),
+            FakeGoalDao(),
+            FakeDailyScoreDao(),
+            crypto
+        )
+
+        val scientificJson = """
+            {
+              "app": "IronWillNoRelapse",
+              "version": 2,
+              "settings": {
+                "streakStartTimestampMillis": 1.7E12,
+                "activeGoalDays": 30
+              },
+              "streakHistory": [
+                {
+                  "startTimestampMillis": 1699000000000,
+                  "endTimestampMillis": 1699500000000,
+                  "durationMillis": 500000000,
+                  "peakLevelName": "Initiate",
+                  "reasonNote": "Reset"
+                }
+              ],
+              "journalEntries": [
+                {
+                  "title": "Restored Note",
+                  "content": "Valid body",
+                  "category": "Note",
+                  "mood": "Focused",
+                  "streakDaysAtTime": 2,
+                  "createdAtMillis": 1.7E12
+                }
+              ],
+              "goals": [
+                {
+                  "targetDays": 30,
+                  "title": "30-Day Habit Forge",
+                  "description": "Stay steady",
+                  "isCustom": false,
+                  "isCompleted": false,
+                  "completedAtMillis": null
+                }
+              ],
+              "dailyScores": []
+            }
+        """.trimIndent()
+
+        val ok = repo.importBackupJson(scientificJson)
+        assertTrue(ok.isSuccess)
+        val summary = ok.getOrThrow()
+        assertEquals(1, summary.streakCount)
+        assertEquals(1, summary.journalCount)
+        assertEquals(1, summary.goalCount)
+        assertEquals(0, summary.dailyScoreCount)
+        assertEquals(1_700_000_000_000L, repo.userSettings.first().streakStartTimestampMillis)
+
+        val fractionalJson = """
+            {
+              "app": "IronWillNoRelapse",
+              "version": 2,
+              "settings": {
+                "streakStartTimestampMillis": 1700000000000,
+                "activeGoalDays": 30.5
+              }
+            }
+        """.trimIndent()
+        val bad = repo.importBackupJson(fractionalJson)
+        assertTrue(bad.isFailure)
+        assertEquals("Restored Note", repo.journalEntries.first().single().title)
+    }
 }

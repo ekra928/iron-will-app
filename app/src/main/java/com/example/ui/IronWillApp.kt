@@ -379,7 +379,7 @@ fun IronWillApp(viewModel: IronWillViewModel) {
                                         onSetJournalLockTimeout = { minutes ->
                                             viewModel.setJournalLockTimeoutMinutes(minutes)
                                         },
-                                        onExportBackup = { viewModel.exportBackupJson() },
+                                        onExportBackup = { viewModel.exportBackupDetails() },
                                         onImportBackup = { json -> viewModel.importBackupJson(json) },
                                         onResetAllData = { viewModel.resetAllData() },
                                         onVerifyPin = { pin -> viewModel.verifyAndUnlockJournalPin(pin) },

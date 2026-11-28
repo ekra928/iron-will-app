@@ -286,7 +286,7 @@ object BackupValidator {
                 }
                 val completedAt = when (val v = item.entries["completedAtMillis"]) {
                     null, JsonValue.Null -> null
-                    is JsonValue.Num -> v.raw.toLongOrNull()?.takeIf { it > 0L }
+                    is JsonValue.Num -> parseExactLong(v.raw, "completedAtMillis").takeIf { it > 0L }
                     else -> throw IllegalArgumentException("Invalid completedAtMillis at goal index $i.")
                 }
                 add(
@@ -365,8 +365,7 @@ object BackupValidator {
     private fun JsonValue.Obj.optInt(key: String, default: Int): Int {
         return when (val v = entries[key]) {
             null, JsonValue.Null -> default
-            is JsonValue.Num -> v.raw.toIntOrNull()
-                ?: throw IllegalArgumentException("Invalid integer for '$key'.")
+            is JsonValue.Num -> parseExactInt(v.raw, key)
             else -> throw IllegalArgumentException("Expected integer for '$key'.")
         }
     }
@@ -374,15 +373,13 @@ object BackupValidator {
     private fun JsonValue.Obj.requireInt(key: String): Int {
         val v = entries[key] as? JsonValue.Num
             ?: throw IllegalArgumentException("Missing or non-numeric field '$key'.")
-        return v.raw.toIntOrNull()
-            ?: throw IllegalArgumentException("Invalid integer for '$key'.")
+        return parseExactInt(v.raw, key)
     }
 
     private fun JsonValue.Obj.optLong(key: String, default: Long): Long {
         return when (val v = entries[key]) {
             null, JsonValue.Null -> default
-            is JsonValue.Num -> v.raw.toLongOrNull()
-                ?: throw IllegalArgumentException("Invalid long integer for '$key'.")
+            is JsonValue.Num -> parseExactLong(v.raw, key)
             else -> throw IllegalArgumentException("Expected integer for '$key'.")
         }
     }
@@ -390,8 +387,7 @@ object BackupValidator {
     private fun JsonValue.Obj.requireLong(key: String): Long {
         val v = entries[key] as? JsonValue.Num
             ?: throw IllegalArgumentException("Missing or non-numeric field '$key'.")
-        return v.raw.toLongOrNull()
-            ?: throw IllegalArgumentException("Invalid long integer for '$key'.")
+        return parseExactLong(v.raw, key)
     }
 
     private fun JsonValue.Obj.optBoolean(key: String, default: Boolean): Boolean {
@@ -399,6 +395,24 @@ object BackupValidator {
             null, JsonValue.Null -> default
             is JsonValue.Bool -> v.value
             else -> throw IllegalArgumentException("Expected boolean for '$key'.")
+        }
+    }
+
+    private fun parseExactInt(raw: String, key: String): Int {
+        raw.toIntOrNull()?.let { return it }
+        return try {
+            java.math.BigDecimal(raw).intValueExact()
+        } catch (_: RuntimeException) {
+            throw IllegalArgumentException("Invalid integer for '$key'.")
+        }
+    }
+
+    private fun parseExactLong(raw: String, key: String): Long {
+        raw.toLongOrNull()?.let { return it }
+        return try {
+            java.math.BigDecimal(raw).longValueExact()
+        } catch (_: RuntimeException) {
+            throw IllegalArgumentException("Invalid long integer for '$key'.")
         }
     }
 }

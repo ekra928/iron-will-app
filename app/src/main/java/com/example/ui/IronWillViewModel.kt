@@ -10,6 +10,7 @@ import com.example.data.local.GoalMilestoneEntity
 import com.example.data.local.JournalEntryEntity
 import com.example.data.local.StreakRecordEntity
 import com.example.data.preferences.UserSettings
+import com.example.data.repository.ExportBackupResult
 import com.example.data.repository.IronWillRepository
 import com.example.domain.AchievementDef
 import com.example.domain.AppThemePalette
@@ -24,12 +25,15 @@ import com.example.widget.IronWillWidgetProvider
 import java.time.LocalDate
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -44,6 +48,7 @@ data class IronWillUiState(
     val themePalette: AppThemePalette = DisciplineCatalog.themes.first(),
     val streakHistory: List<StreakRecordEntity> = emptyList(),
     val journalEntries: List<JournalEntryEntity> = emptyList(),
+    val unrecoverableJournalCount: Int = 0,
     val goals: List<GoalMilestoneEntity> = emptyList(),
     val dailyScores: List<DailyScoreEntity> = emptyList(),
     val todayScore: DailyScoreBreakdown = DailyScoreBreakdown(
@@ -103,6 +108,7 @@ class IronWillViewModel(
     }
 
     private val snackbarMessageFlow = MutableStateFlow<String?>(null)
+    private val isAppForegroundFlow = MutableStateFlow(true)
     private val lastJournalUnlockMillisFlow = MutableStateFlow(0L)
     private val lastJournalActivityMillisFlow = MutableStateFlow(0L)
     private val backgroundedAtMillisFlow = MutableStateFlow(0L)
@@ -123,14 +129,21 @@ class IronWillViewModel(
         )
     }
 
-    private val baseDataFlow = combine(
+    private val primaryDataFlow = combine(
         repository.userSettings,
         repository.streakHistory,
         repository.journalEntries,
         repository.goals,
         repository.dailyScores
     ) { settings, history, journal, goals, scores ->
-        BaseDataBundle(settings, history, journal, goals, scores)
+        BaseDataBundle(settings, history, journal, 0, goals, scores)
+    }
+
+    private val baseDataFlow = combine(
+        primaryDataFlow,
+        repository.unrecoverableJournalCount
+    ) { bundle, unrecoverableCount ->
+        bundle.copy(unrecoverableJournalCount = unrecoverableCount)
     }
 
     val uiState: StateFlow<IronWillUiState> = combine(
@@ -198,6 +211,7 @@ class IronWillViewModel(
             themePalette = palette,
             streakHistory = data.history,
             journalEntries = exposedJournalEntries,
+            unrecoverableJournalCount = data.unrecoverableJournalCount,
             goals = data.goals,
             dailyScores = data.scores,
             todayScore = todayBreakdown,
@@ -229,10 +243,15 @@ class IronWillViewModel(
         observeMilestonesAndAchievements()
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     private fun observeMilestonesAndAchievements() {
         var lastPersistedScoreKey = ""
         viewModelScope.launch {
-            uiState.collect { state ->
+            isAppForegroundFlow
+                .flatMapLatest { inForeground ->
+                    if (inForeground) uiState else emptyFlow()
+                }
+                .collect { state ->
                 if (!state.isReady) return@collect
 
                 // Persist today's deduplicated daily score whenever its breakdown changes
@@ -457,6 +476,7 @@ class IronWillViewModel(
     }
 
     fun setJournalLockTimeoutMinutes(minutes: Int) {
+        touchJournalSession()
         viewModelScope.launch {
             repository.setJournalLockTimeoutMinutes(minutes)
             snackbarMessageFlow.value = if (minutes == 0) {
@@ -514,6 +534,7 @@ class IronWillViewModel(
 
     fun onAppBackgrounded(isChangingConfig: Boolean = false) {
         if (isChangingConfig) return
+        isAppForegroundFlow.value = false
         val s = uiState.value.settings
         if (!s.journalLockEnabled) return
         backgroundedAtMillisFlow.value = System.currentTimeMillis()
@@ -524,6 +545,7 @@ class IronWillViewModel(
     }
 
     fun onAppForegrounded() {
+        isAppForegroundFlow.value = true
         val bgAt = backgroundedAtMillisFlow.value
         backgroundedAtMillisFlow.value = 0L
         val s = uiState.value.settings
@@ -535,24 +557,28 @@ class IronWillViewModel(
         }
     }
 
-    suspend fun exportBackupJson(): String = repository.exportBackupJson()
+    suspend fun exportBackupDetails(): ExportBackupResult = repository.exportBackupDetails()
 
     fun importBackupJson(json: String) {
         viewModelScope.launch {
             val result = repository.importBackupJson(json)
-            snackbarMessageFlow.value = if (result.isSuccess) {
-                val restored = repository.userSettings.first()
-                NotificationHelper.scheduleDailyReminder(
-                    getApplication(),
-                    restored.reminderEnabled,
-                    restored.reminderHour,
-                    restored.reminderMinute
-                )
-                IronWillWidgetProvider.updateAllWidgets(getApplication())
-                "Backup restored successfully."
-            } else {
-                result.exceptionOrNull()?.message ?: "Failed to restore backup."
-            }
+            snackbarMessageFlow.value = result.fold(
+                onSuccess = { summary ->
+                    val restored = repository.userSettings.first()
+                    NotificationHelper.scheduleDailyReminder(
+                        getApplication(),
+                        restored.reminderEnabled,
+                        restored.reminderHour,
+                        restored.reminderMinute
+                    )
+                    IronWillWidgetProvider.updateAllWidgets(getApplication())
+                    "Restored ${summary.journalCount} journal entries, ${summary.streakCount} streaks, and ${summary.goalCount} goals. Local lock settings preserved."
+                },
+                onFailure = { error ->
+                    val reason = error.message ?: "Invalid or corrupted backup data."
+                    "Restore failed (existing data untouched): $reason"
+                }
+            )
         }
     }
 
@@ -561,6 +587,7 @@ class IronWillViewModel(
             NotificationHelper.scheduleDailyReminder(getApplication(), false, 20, 0)
             repository.resetAllData()
             lastJournalUnlockMillisFlow.value = 0L
+            lastJournalActivityMillisFlow.value = 0L
             IronWillWidgetProvider.updateAllWidgets(getApplication())
             snackbarMessageFlow.value = "All app data has been reset."
         }
@@ -578,6 +605,7 @@ class IronWillViewModel(
         val settings: UserSettings,
         val history: List<StreakRecordEntity>,
         val journal: List<JournalEntryEntity>,
+        val unrecoverableJournalCount: Int,
         val goals: List<GoalMilestoneEntity>,
         val scores: List<DailyScoreEntity>
     )

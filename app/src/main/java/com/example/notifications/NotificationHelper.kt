@@ -82,7 +82,11 @@ object NotificationHelper {
             .setAutoCancel(true)
             .build()
 
-        NotificationManagerCompat.from(context).notify(DAILY_REMINDER_NOTIF_ID, notification)
+        try {
+            NotificationManagerCompat.from(context).notify(DAILY_REMINDER_NOTIF_ID, notification)
+        } catch (_: SecurityException) {
+            // Ignored if notification permission was revoked concurrently
+        }
     }
 
     fun showMilestoneNotification(
@@ -114,7 +118,11 @@ object NotificationHelper {
             .setAutoCancel(true)
             .build()
 
-        NotificationManagerCompat.from(context).notify(notificationId, notification)
+        try {
+            NotificationManagerCompat.from(context).notify(notificationId, notification)
+        } catch (_: SecurityException) {
+            // Ignored if notification permission was revoked concurrently
+        }
     }
 
     fun scheduleDailyReminder(context: Context, enabled: Boolean, hour: Int, minute: Int) {

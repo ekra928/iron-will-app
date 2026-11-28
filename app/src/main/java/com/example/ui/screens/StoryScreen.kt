@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.local.JournalEntryEntity
 import com.example.data.local.StreakRecordEntity
 import com.example.domain.DisciplineCatalog
+import com.example.security.JournalCryptoManager
 import com.example.ui.IronWillUiState
 import com.example.ui.components.GlassCard
 import com.example.ui.components.JournalLockGate
@@ -450,6 +451,7 @@ private fun JournalEntryCard(
     onDelete: () -> Unit
 ) {
     val palette = LocalAppPalette.current
+    val isUnrecoverable = entry.title == JournalCryptoManager.UNRECOVERABLE_TITLE
     GlassCard {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -466,7 +468,7 @@ private fun JournalEntryCard(
                     color = palette.primaryAccent.copy(alpha = 0.22f)
                 ) {
                     Text(
-                        text = entry.category,
+                        text = if (isUnrecoverable) "Key Unavailable" else entry.category,
                         style = MaterialTheme.typography.labelSmall,
                         color = palette.secondaryAccent,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
@@ -485,17 +487,19 @@ private fun JournalEntryCard(
                 }
             }
             Row {
-                IconButton(
-                    onClick = onCopy,
-                    modifier = Modifier.minimumInteractiveComponentSize()
-                ) {
-                    Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy entry", tint = TextSecondary, modifier = Modifier.size(18.dp))
-                }
-                IconButton(
-                    onClick = onEdit,
-                    modifier = Modifier.minimumInteractiveComponentSize()
-                ) {
-                    Icon(Icons.Rounded.Edit, contentDescription = "Edit entry", tint = TextSecondary, modifier = Modifier.size(18.dp))
+                if (!isUnrecoverable) {
+                    IconButton(
+                        onClick = onCopy,
+                        modifier = Modifier.minimumInteractiveComponentSize()
+                    ) {
+                        Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy entry", tint = TextSecondary, modifier = Modifier.size(18.dp))
+                    }
+                    IconButton(
+                        onClick = onEdit,
+                        modifier = Modifier.minimumInteractiveComponentSize()
+                    ) {
+                        Icon(Icons.Rounded.Edit, contentDescription = "Edit entry", tint = TextSecondary, modifier = Modifier.size(18.dp))
+                    }
                 }
                 IconButton(
                     onClick = onDelete,

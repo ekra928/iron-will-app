@@ -540,6 +540,11 @@ class BackupAndMigrationTest {
         assertEquals(1, exportDetails.unrecoverableJournalCount)
         assertTrue(exportDetails.json.contains("Readable Entry"))
         assertFalse(exportDetails.json.contains("Keystore Key Unavailable"))
+
+        // Attempting to update an unrecoverable entry must NOT overwrite stored ciphertext
+        val overwriteAttempt = repo.updateJournalEntry(displayedEntries[1].copy(title = "Overwritten", content = "Lost"))
+        assertFalse(overwriteAttempt)
+        assertEquals(unrecoverableEntry.title, journalDao.getAllEntriesSnapshot()[1].title)
     }
 
     @Test

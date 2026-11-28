@@ -101,6 +101,7 @@ class JournalCryptoManager(
 
     companion object {
         const val ENVELOPE_PREFIX = "ENC:v1:"
+        const val UNRECOVERABLE_TITLE = "[Encrypted — Keystore Key Unavailable]"
         private const val AES_GCM_TRANSFORMATION = "AES/GCM/NoPadding"
         private const val GCM_TAG_BITS = 128
     }

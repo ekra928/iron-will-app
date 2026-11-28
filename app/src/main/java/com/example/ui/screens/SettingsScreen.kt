@@ -113,6 +113,11 @@ private enum class PendingSensitiveAction {
     RESET_ALL
 }
 
+private enum class PartialExportTarget {
+    FILE,
+    CLIPBOARD
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
@@ -156,6 +161,7 @@ fun SettingsScreen(
     var showPrivacyDialog by rememberSaveable { mutableStateOf(false) }
     var showAboutDialog by rememberSaveable { mutableStateOf(false) }
     var pendingSensitiveAction by rememberSaveable { mutableStateOf<PendingSensitiveAction?>(null) }
+    var pendingPartialExportTarget by rememberSaveable { mutableStateOf<PartialExportTarget?>(null) }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -642,6 +648,8 @@ fun SettingsScreen(
                         onClick = {
                             if (uiState.settings.journalLockEnabled && !uiState.isJournalUnlocked) {
                                 pendingSensitiveAction = PendingSensitiveAction.EXPORT_BACKUP
+                            } else if (uiState.unrecoverableJournalCount > 0) {
+                                pendingPartialExportTarget = PartialExportTarget.FILE
                             } else {
                                 exportLauncher.launch("iron_will_backup.json")
                             }
@@ -662,17 +670,18 @@ fun SettingsScreen(
                         onClick = {
                             if (uiState.settings.journalLockEnabled && !uiState.isJournalUnlocked) {
                                 pendingSensitiveAction = PendingSensitiveAction.COPY_BACKUP
+                            } else if (uiState.unrecoverableJournalCount > 0) {
+                                pendingPartialExportTarget = PartialExportTarget.CLIPBOARD
                             } else {
                                 scope.launch {
-                                    val result = onExportBackup()
-                                    ClipboardHelper.copyText(context, "Iron Will Backup", result.json)
-                                    if (result.unrecoverableJournalCount > 0) {
-                                        onShowMessage(
-                                            "Copied JSON (${result.exportedJournalCount} entries; ${result.unrecoverableJournalCount} unreadable entries omitted)."
-                                        )
-                                    } else {
-                                        onShowMessage("Backup JSON copied (${result.exportedJournalCount} journal entries).")
-                                    }
+                                    runCatching { onExportBackup() }
+                                        .onSuccess { result ->
+                                            ClipboardHelper.copyText(context, "Iron Will Backup", result.json)
+                                            onShowMessage("Backup JSON copied (${result.exportedJournalCount} journal entries).")
+                                        }
+                                        .onFailure { err ->
+                                            onShowMessage("Failed to copy backup: ${err.localizedMessage ?: "Export error"}")
+                                        }
                                 }
                             }
                         },
@@ -1084,17 +1093,26 @@ fun SettingsScreen(
                 when (action) {
                     PendingSensitiveAction.DISABLE_LOCK -> onDisableJournalLock()
                     PendingSensitiveAction.CHANGE_PIN -> showChangePinDialog = true
-                    PendingSensitiveAction.EXPORT_BACKUP -> exportLauncher.launch("iron_will_backup.json")
+                    PendingSensitiveAction.EXPORT_BACKUP -> {
+                        if (uiState.unrecoverableJournalCount > 0) {
+                            pendingPartialExportTarget = PartialExportTarget.FILE
+                        } else {
+                            exportLauncher.launch("iron_will_backup.json")
+                        }
+                    }
                     PendingSensitiveAction.COPY_BACKUP -> {
-                        scope.launch {
-                            val result = onExportBackup()
-                            ClipboardHelper.copyText(context, "Iron Will Backup", result.json)
-                            if (result.unrecoverableJournalCount > 0) {
-                                onShowMessage(
-                                    "Copied JSON (${result.exportedJournalCount} entries; ${result.unrecoverableJournalCount} unreadable entries omitted)."
-                                )
-                            } else {
-                                onShowMessage("Backup JSON copied (${result.exportedJournalCount} journal entries).")
+                        if (uiState.unrecoverableJournalCount > 0) {
+                            pendingPartialExportTarget = PartialExportTarget.CLIPBOARD
+                        } else {
+                            scope.launch {
+                                runCatching { onExportBackup() }
+                                    .onSuccess { result ->
+                                        ClipboardHelper.copyText(context, "Iron Will Backup", result.json)
+                                        onShowMessage("Backup JSON copied (${result.exportedJournalCount} journal entries).")
+                                    }
+                                    .onFailure { err ->
+                                        onShowMessage("Failed to copy backup: ${err.localizedMessage ?: "Export error"}")
+                                    }
                             }
                         }
                     }
@@ -1102,6 +1120,54 @@ fun SettingsScreen(
                 }
             },
             onDismiss = { pendingSensitiveAction = null }
+        )
+    }
+
+    pendingPartialExportTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingPartialExportTarget = null },
+            containerColor = palette.surfaceCardElevated,
+            titleContentColor = TextPrimary,
+            textContentColor = TextSecondary,
+            title = { Text("Partial Journal Backup Warning") },
+            text = {
+                Text(
+                    "${uiState.unrecoverableJournalCount} journal entry/entries cannot be decrypted because their Android Keystore key is unavailable on this installation.\n\n" +
+                        "Continuing will omit those unreadable entries from the exported JSON while preserving your streak history, goals, settings, and all readable journal entries. Existing encrypted entries on this device will not be deleted."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingPartialExportTarget = null
+                        when (target) {
+                            PartialExportTarget.FILE -> exportLauncher.launch("iron_will_backup.json")
+                            PartialExportTarget.CLIPBOARD -> {
+                                scope.launch {
+                                    runCatching { onExportBackup() }
+                                        .onSuccess { result ->
+                                            ClipboardHelper.copyText(context, "Iron Will Backup", result.json)
+                                            onShowMessage(
+                                                "Copied JSON (${result.exportedJournalCount} entries; ${result.unrecoverableJournalCount} unreadable entries omitted)."
+                                            )
+                                        }
+                                        .onFailure { err ->
+                                            onShowMessage("Failed to copy backup: ${err.localizedMessage ?: "Export error"}")
+                                        }
+                                }
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.primaryAccent)
+                ) {
+                    Text("Export Anyway", color = Color.White)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingPartialExportTarget = null }) {
+                    Text("Cancel", color = TextSecondary)
+                }
+            }
         )
     }
 }

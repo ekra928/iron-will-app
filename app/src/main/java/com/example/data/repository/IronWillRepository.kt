@@ -177,8 +177,16 @@ class IronWillRepository(
         journalDao.insertEntry(encryptEntry(plainEntry))
     }
 
-    suspend fun updateJournalEntry(entry: JournalEntryEntity) {
+    suspend fun updateJournalEntry(entry: JournalEntryEntity): Boolean {
+        val existingStored = journalDao.getAllEntriesSnapshot().firstOrNull { it.id == entry.id }
+        if (existingStored != null && isEntryUnrecoverable(existingStored)) {
+            return false
+        }
+        if (entry.title == JournalCryptoManager.UNRECOVERABLE_TITLE) {
+            return false
+        }
         journalDao.updateEntry(encryptEntry(entry))
+        return true
     }
 
     suspend fun deleteJournalEntry(id: Long) {
@@ -332,7 +340,7 @@ class IronWillRepository(
             )
         } else {
             entry.copy(
-                title = "[Encrypted — Keystore Key Unavailable]",
+                title = JournalCryptoManager.UNRECOVERABLE_TITLE,
                 content = "This entry cannot be decrypted because the Android Keystore key for the original installation is missing or corrupted. Restore from a previously exported JSON backup to recover."
             )
         }

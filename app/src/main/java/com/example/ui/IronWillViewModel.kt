@@ -394,8 +394,12 @@ class IronWillViewModel(
     fun updateJournalEntry(entry: JournalEntryEntity) {
         touchJournalSession()
         viewModelScope.launch {
-            repository.updateJournalEntry(entry)
-            snackbarMessageFlow.value = "Story entry updated."
+            val updated = repository.updateJournalEntry(entry)
+            snackbarMessageFlow.value = if (updated) {
+                "Story entry updated."
+            } else {
+                "Cannot overwrite encrypted entry while its Keystore key is unavailable."
+            }
         }
     }
 

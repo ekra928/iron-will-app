@@ -2,18 +2,23 @@ name: Build Iron Will APK
 
 on:
   push:
+    branches:
+      - main
+      - master
   workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
-  build-apk:
+  build-and-release:
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -54,36 +59,117 @@ jobs:
             chmod 600 debug.keystore
           fi
 
-      - name: Run unit tests
-        run: gradle :app:testDebugUnitTest
+      - name: Run unit tests and online Robolectric suite
+        run: gradle :app:testDebugUnitTest --no-daemon
 
       - name: Build Debug APK
-        run: gradle :app:assembleDebug
+        run: gradle :app:assembleDebug --no-daemon
 
-      - name: Prepare installable APK file
+      - name: Check permanent release signing secrets
+        id: release_signing
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
-          APK_PATH="$(find app/build/outputs/apk/debug -name '*.apk' -type f | head -n 1)"
-          if [ -z "$APK_PATH" ]; then
+          if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -n "$RELEASE_STORE_PASSWORD" ] && [ -n "$RELEASE_KEY_PASSWORD" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "Permanent release signing secrets detected."
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Permanent release signing secrets (RELEASE_KEYSTORE_BASE64, RELEASE_STORE_PASSWORD, RELEASE_KEY_PASSWORD) are not configured. Skipping assembleRelease and publishing Debug APK only; no temporary release keystore will be generated."
+          fi
+
+      - name: Decode permanent release keystore
+        if: steps.release_signing.outputs.enabled == 'true'
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+        run: |
+          KEYSTORE_FILE="${RUNNER_TEMP}/release-upload.jks"
+          printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > "$KEYSTORE_FILE"
+          chmod 600 "$KEYSTORE_FILE"
+          keytool -list -keystore "$KEYSTORE_FILE" -storepass "$RELEASE_STORE_PASSWORD" -alias upload >/dev/null
+          echo "KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
+
+      - name: Build permanently signed Release APK
+        if: steps.release_signing.outputs.enabled == 'true'
+        env:
+          STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          gradle :app:assembleRelease --no-daemon
+          RELEASE_APK="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$RELEASE_APK" ]; then
+            echo "Release APK not found after assembleRelease!" >&2
+            exit 1
+          fi
+          SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          APKSIGNER="$(find "$SDK_DIR/build-tools" -name apksigner -type f 2>/dev/null | sort -V | tail -n 1)"
+          if [ -n "$APKSIGNER" ] && [ -x "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --verbose "$RELEASE_APK"
+          fi
+
+      - name: Clean up temporary release keystore
+        if: always() && env.KEYSTORE_PATH != ''
+        run: |
+          rm -f "$KEYSTORE_PATH"
+
+      - name: Stage latest installable APK
+        id: stage_apk
+        run: |
+          DEBUG_APK="$(find app/build/outputs/apk/debug -name '*.apk' -type f | head -n 1)"
+          if [ -z "$DEBUG_APK" ]; then
             echo "Debug APK not found!" >&2
             exit 1
           fi
-          cp "$APK_PATH" IronWill-NoRelapse.apk
+          cp "$DEBUG_APK" IronWill-NoRelapse-Debug.apk
 
-      - name: Publish direct APK download on GitHub Releases
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if gh release view latest >/dev/null 2>&1; then
-            gh release upload latest IronWill-NoRelapse.apk --clobber
+          if [ "${{ steps.release_signing.outputs.enabled }}" = "true" ]; then
+            RELEASE_APK="$(find app/build/outputs/apk/release -name '*.apk' -type f | head -n 1)"
+            if [ -z "$RELEASE_APK" ]; then
+              echo "Release APK missing!" >&2
+              exit 1
+            fi
+            cp "$RELEASE_APK" IronWill-NoRelapse.apk
+            echo "signing_label=Signed Release APK (permanent keystore)" >> "$GITHUB_OUTPUT"
           else
-            gh release create latest IronWill-NoRelapse.apk \
-              --target "${{ github.sha }}" \
-              --title "Iron Will – No Relapse (APK)" \
-              --notes "Tap IronWill-NoRelapse.apk below to download the installable Android APK directly to your phone."
+            cp "$DEBUG_APK" IronWill-NoRelapse.apk
+            echo "signing_label=Debug APK (permanent release signing secrets not yet configured)" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Upload APK artifact
+      - name: Upload installable APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: IronWill-NoRelapse-APK
-          path: IronWill-NoRelapse.apk
+          path: |
+            IronWill-NoRelapse.apk
+            IronWill-NoRelapse-Debug.apk
+          if-no-files-found: error
+
+      - name: Create or update GitHub Release for latest commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNING_LABEL: ${{ steps.stage_apk.outputs.signing_label }}
+        run: |
+          SHORT_SHA="${GITHUB_SHA::7}"
+          NOTES="Latest verified build from commit ${SHORT_SHA} (${SIGNING_LABEL}). Tap **IronWill-NoRelapse.apk** below to download and install directly on Android."
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f latest "$GITHUB_SHA"
+          git push -f origin refs/tags/latest
+
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest IronWill-NoRelapse.apk --clobber
+            gh release edit latest \
+              --title "Iron Will – No Relapse (${SHORT_SHA})" \
+              --notes "$NOTES" \
+              --latest
+          else
+            gh release create latest IronWill-NoRelapse.apk \
+              --target "$GITHUB_SHA" \
+              --title "Iron Will – No Relapse (${SHORT_SHA})" \
+              --notes "$NOTES" \
+              --latest
+          fi

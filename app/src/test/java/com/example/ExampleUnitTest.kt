@@ -3,12 +3,15 @@ package com.example
 import com.example.data.local.GoalMilestoneEntity
 import com.example.data.local.JournalEntryEntity
 import com.example.data.local.StreakRecordEntity
+import com.example.data.preferences.UserSettings
 import com.example.domain.DailyScoreCalculator
 import com.example.domain.DisciplineCatalog
 import com.example.domain.ElapsedStreakTime
+import com.example.ui.IronWillUiState
 import java.time.LocalDate
 import java.time.ZoneId
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -24,23 +27,50 @@ class ExampleUnitTest {
         assertEquals(5L, elapsed.hours)
         assertEquals(42L, elapsed.minutes)
         assertEquals(19L, elapsed.seconds)
+        assertEquals((10L * 24L) + 5L, elapsed.totalHours)
     }
 
     @Test
-    fun elapsedStreakTime_clampsNegativeDurationToZero() {
-        val elapsed = ElapsedStreakTime.fromTimestamps(2_000_000L, 1_000_000L)
-        assertEquals(0L, elapsed.totalMillis)
-        assertEquals(0L, elapsed.days)
+    fun elapsedStreakTime_clampsNegativeAndZeroStartTimestampsToZero() {
+        val negativeElapsed = ElapsedStreakTime.fromTimestamps(2_000_000L, 1_000_000L)
+        assertEquals(0L, negativeElapsed.totalMillis)
+        assertEquals(0L, negativeElapsed.days)
+
+        val uninitializedElapsed = ElapsedStreakTime.fromTimestamps(0L, 1_700_000_000_000L)
+        assertEquals(0L, uninitializedElapsed.totalMillis)
+        assertEquals(0L, uninitializedElapsed.seconds)
     }
 
     @Test
-    fun disciplineLevels_unlockCorrectlyByDays() {
+    fun disciplineLevels_unlockAndReportNextRankCorrectly() {
         assertEquals("Initiate", DisciplineCatalog.currentLevelForDays(0).name)
+        assertEquals("Beginner", DisciplineCatalog.nextLevelForDays(0)?.name)
         assertEquals("Beginner", DisciplineCatalog.currentLevelForDays(1).name)
         assertEquals("Strong Mind", DisciplineCatalog.currentLevelForDays(7).name)
         assertEquals("Iron Will", DisciplineCatalog.currentLevelForDays(14).name)
         assertEquals("Unbreakable", DisciplineCatalog.currentLevelForDays(180).name)
         assertEquals("Immortal", DisciplineCatalog.currentLevelForDays(365).name)
+        assertNull(DisciplineCatalog.nextLevelForDays(365))
+    }
+
+    @Test
+    fun goalProgress_calculatesFractionRemainingDaysAndBestStreak() {
+        val base = 1_700_000_000_000L
+        val halfGoalState = IronWillUiState(
+            settings = UserSettings(activeGoalDays = 10, bestStreakMillis = 2L * 86_400_000L),
+            elapsed = ElapsedStreakTime.fromTimestamps(base, base + (5L * 86_400_000L) + (12L * 3_600_000L))
+        )
+        assertEquals(0.55f, halfGoalState.goalProgressFraction, 0.001f)
+        assertEquals(5L, halfGoalState.goalRemainingDays)
+        assertEquals((5L * 86_400_000L) + (12L * 3_600_000L), halfGoalState.bestStreakMillis)
+
+        val completedGoalState = IronWillUiState(
+            settings = UserSettings(activeGoalDays = 7, bestStreakMillis = 30L * 86_400_000L),
+            elapsed = ElapsedStreakTime.fromTimestamps(base, base + 12L * 86_400_000L)
+        )
+        assertEquals(1.0f, completedGoalState.goalProgressFraction, 0.0001f)
+        assertEquals(0L, completedGoalState.goalRemainingDays)
+        assertEquals(30L * 86_400_000L, completedGoalState.bestStreakMillis)
     }
 
     @Test
@@ -108,5 +138,38 @@ class ExampleUnitTest {
 
         assertTrue(breakdown.streakPoints <= 15)
         assertTrue(breakdown.totalScore in 0..100)
+    }
+
+    @Test
+    fun dailyScoreCalculator_awardsHistoricalStreakPointsAndTierMessages() {
+        val zone = ZoneId.systemDefault()
+        val pastDay = LocalDate.now().minusDays(10)
+        val archivedStreak = StreakRecordEntity(
+            id = 2L,
+            startTimestampMillis = pastDay.minusDays(2).atStartOfDay(zone).toInstant().toEpochMilli(),
+            endTimestampMillis = pastDay.plusDays(2).atStartOfDay(zone).toInstant().toEpochMilli(),
+            durationMillis = 4L * 86_400_000L,
+            peakLevelName = "Focused Mind"
+        )
+
+        val pastScore = DailyScoreCalculator.calculateForDate(
+            date = pastDay,
+            streakStartMillis = LocalDate.now().atStartOfDay(zone).toInstant().toEpochMilli(),
+            streakHistory = listOf(archivedStreak),
+            journalEntries = emptyList(),
+            goals = emptyList(),
+            activeGoalDays = 30,
+            nowMillis = System.currentTimeMillis()
+        )
+        assertEquals(30, pastScore.streakPoints)
+        assertEquals(0, pastScore.journalPoints)
+        assertEquals(0, pastScore.goalPoints)
+        assertEquals(30, pastScore.totalScore)
+
+        assertTrue(DailyScoreCalculator.motivationalMessageForScore(95).contains("Peak Iron Will"))
+        assertTrue(DailyScoreCalculator.motivationalMessageForScore(75).contains("Strong Discipline"))
+        assertTrue(DailyScoreCalculator.motivationalMessageForScore(50).contains("Steady Ground"))
+        assertTrue(DailyScoreCalculator.motivationalMessageForScore(10).contains("Hold The Line"))
+        assertTrue(DailyScoreCalculator.motivationalMessageForScore(0).contains("Fresh Hour"))
     }
 }

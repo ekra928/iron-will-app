@@ -441,10 +441,16 @@ fun CalendarHeatmapScreen(
                         }
 
                         if (status.journalEntries.isNotEmpty()) {
+                            val isJournalLocked = uiState.settings.journalLockEnabled && !uiState.isJournalUnlocked
+                            val journalLabel = if (isJournalLocked) {
+                                "${status.journalEntries.size} Private Journal ${if (status.journalEntries.size == 1) "Entry" else "Entries"} (Locked)"
+                            } else {
+                                "${status.journalEntries.size} Journal ${if (status.journalEntries.size == 1) "Entry" else "Entries"}: ${status.journalEntries.joinToString { it.title }}"
+                            }
                             DetailRow(
                                 icon = Icons.Rounded.AutoStories,
                                 tint = SuccessEmerald,
-                                title = "${status.journalEntries.size} Journal ${if (status.journalEntries.size == 1) "Entry" else "Entries"}: ${status.journalEntries.joinToString { it.title }}"
+                                title = journalLabel
                             )
                         }
 

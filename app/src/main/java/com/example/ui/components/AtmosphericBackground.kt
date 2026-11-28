@@ -48,6 +48,7 @@ import com.example.ui.theme.LocalAppPalette
 import com.example.ui.theme.OutfitFontFamily
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import java.util.Locale
 
 @Composable
 fun AtmosphericBackground(
@@ -278,6 +279,7 @@ fun StreakCircularTimer(
             Spacer(modifier = Modifier.height(8.dp))
             Text(
                 text = String.format(
+                    Locale.getDefault(),
                     "%02d | %02d | %02d",
                     elapsed.hours,
                     elapsed.minutes,

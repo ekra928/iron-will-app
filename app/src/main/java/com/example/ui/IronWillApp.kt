@@ -52,6 +52,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -108,11 +112,17 @@ fun IronWillApp(viewModel: IronWillViewModel) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val lifecycleOwner = LocalLifecycleOwner.current
+    val appContext = LocalContext.current
 
-    DisposableEffect(lifecycleOwner) {
+    DisposableEffect(lifecycleOwner, appContext) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) {
-                viewModel.onAppBackgrounded()
+            when (event) {
+                Lifecycle.Event.ON_START -> viewModel.onAppForegrounded()
+                Lifecycle.Event.ON_STOP -> {
+                    val isChangingConfig = findHostActivity(appContext)?.isChangingConfigurations == true
+                    viewModel.onAppBackgrounded(isChangingConfig)
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -322,6 +332,7 @@ fun IronWillApp(viewModel: IronWillViewModel) {
                                         onVerifyPin = { pin -> viewModel.verifyAndUnlockJournalPin(pin) },
                                         onBiometricUnlocked = { viewModel.markJournalBiometricUnlocked() },
                                         onLockNow = { viewModel.lockJournalManually() },
+                                        onTouchSession = { viewModel.touchJournalSession() },
                                         onOpenCalendar = {
                                             navController.navigate(Routes.CALENDAR_HEATMAP)
                                         },
@@ -371,6 +382,8 @@ fun IronWillApp(viewModel: IronWillViewModel) {
                                         onExportBackup = { viewModel.exportBackupJson() },
                                         onImportBackup = { json -> viewModel.importBackupJson(json) },
                                         onResetAllData = { viewModel.resetAllData() },
+                                        onVerifyPin = { pin -> viewModel.verifyAndUnlockJournalPin(pin) },
+                                        onBiometricUnlocked = { viewModel.markJournalBiometricUnlocked() },
                                         onShowMessage = { msg -> viewModel.showMessage(msg) }
                                     )
                                 }
@@ -402,4 +415,13 @@ fun IronWillApp(viewModel: IronWillViewModel) {
             }
         }
     }
+}
+
+private fun findHostActivity(context: Context): Activity? {
+    var current: Context? = context
+    while (current is ContextWrapper) {
+        if (current is Activity) return current
+        current = current.baseContext
+    }
+    return null
 }

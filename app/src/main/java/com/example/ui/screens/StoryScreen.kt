@@ -80,6 +80,7 @@ fun StoryScreen(
     onVerifyPin: suspend (String) -> Boolean,
     onBiometricUnlocked: () -> Unit,
     onLockNow: () -> Unit,
+    onTouchSession: () -> Unit = {},
     onOpenCalendar: () -> Unit,
     onOpenReports: () -> Unit,
     onShowMessage: (String) -> Unit,
@@ -223,6 +224,7 @@ fun StoryScreen(
                 if (journalLocked) {
                     JournalLockGate(
                         biometricEnabled = uiState.settings.journalBiometricEnabled,
+                        pinLockoutRemainingSeconds = uiState.pinLockoutRemainingSeconds,
                         onVerifyPin = onVerifyPin,
                         onBiometricUnlocked = onBiometricUnlocked,
                         modifier = Modifier
@@ -237,7 +239,10 @@ fun StoryScreen(
                         items(categories) { category ->
                             FilterChip(
                                 selected = selectedCategoryFilter == category,
-                                onClick = { selectedCategoryFilter = category },
+                                onClick = {
+                                    onTouchSession()
+                                    selectedCategoryFilter = category
+                                },
                                 label = { Text(category) },
                                 colors = FilterChipDefaults.filterChipColors(
                                     selectedContainerColor = palette.primaryAccent.copy(alpha = 0.28f),
@@ -271,6 +276,7 @@ fun StoryScreen(
                                 JournalEntryCard(
                                     entry = entry,
                                     onCopy = {
+                                        onTouchSession()
                                         val copyBody = buildString {
                                             append(entry.title)
                                             if (entry.content.isNotBlank()) {
@@ -282,10 +288,14 @@ fun StoryScreen(
                                         onShowMessage("Journal entry copied to clipboard.")
                                     },
                                     onEdit = {
+                                        onTouchSession()
                                         editingEntry = entry
                                         showEditorDialog = true
                                     },
-                                    onDelete = { onDeleteJournalEntry(entry.id) }
+                                    onDelete = {
+                                        onTouchSession()
+                                        onDeleteJournalEntry(entry.id)
+                                    }
                                 )
                             }
                         }
@@ -323,6 +333,7 @@ fun StoryScreen(
         if (selectedSection == 0 && !journalLocked) {
             FloatingActionButton(
                 onClick = {
+                    onTouchSession()
                     editingEntry = null
                     showEditorDialog = true
                 },

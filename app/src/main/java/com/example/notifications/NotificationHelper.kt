@@ -73,7 +73,7 @@ object NotificationHelper {
 
         val quote = DisciplineCatalog.dailyQuoteForToday()
         val notification = NotificationCompat.Builder(context, CHANNEL_REMINDERS)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_notification_flame)
             .setContentTitle("Hold The Line • Iron Will")
             .setContentText(quote)
             .setStyle(NotificationCompat.BigTextStyle().bigText(quote))
@@ -105,7 +105,7 @@ object NotificationHelper {
         )
 
         val notification = NotificationCompat.Builder(context, CHANNEL_MILESTONES)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_notification_flame)
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))

@@ -1,6 +1,8 @@
 package com.example.security
 
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.pm.PackageManager
 import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
@@ -8,11 +10,11 @@ import android.os.Build
 import android.os.CancellationSignal
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
-import android.util.Base64
 import androidx.core.content.ContextCompat
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.Base64
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -20,10 +22,33 @@ import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.PBEKeySpec
 
-object JournalLockManager {
-
+object AndroidPinKeyProvider : KeyStoreKeyProvider {
     private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
     private const val KEY_ALIAS = "iron_will_journal_pin_key"
+    private const val KEY_LENGTH_BITS = 256
+
+    override fun getOrCreateKey(): SecretKey {
+        val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+        val existing = keyStore.getKey(KEY_ALIAS, null) as? SecretKey
+        if (existing != null) return existing
+
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
+        val spec = KeyGenParameterSpec.Builder(
+            KEY_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(KEY_LENGTH_BITS)
+            .setRandomizedEncryptionRequired(true)
+            .build()
+        generator.init(spec)
+        return generator.generateKey()
+    }
+}
+
+object JournalLockManager {
+
     private const val AES_MODE = "AES/GCM/NoPadding"
     private const val PBKDF2_ALGO = "PBKDF2WithHmacSHA256"
     private const val PBKDF2_ITERATIONS = 120_000
@@ -56,23 +81,24 @@ object JournalLockManager {
         onSuccess: () -> Unit,
         onFallbackToPin: () -> Unit,
         onError: (String) -> Unit
-    ) {
+    ): CancellationSignal? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P || !isBiometricAvailable(context)) {
             onFallbackToPin()
-            return
+            return null
         }
 
-        val executor = ContextCompat.getMainExecutor(context)
+        val hostContext = findActivity(context) ?: context
+        val executor = ContextCompat.getMainExecutor(hostContext)
         val cancellationSignal = CancellationSignal()
 
-        val builder = BiometricPrompt.Builder(context)
+        val prompt = BiometricPrompt.Builder(hostContext)
             .setTitle(title)
             .setSubtitle(subtitle)
             .setNegativeButton("Use PIN", executor) { _, _ ->
                 onFallbackToPin()
             }
+            .build()
 
-        val prompt = builder.build()
         prompt.authenticate(
             cancellationSignal,
             executor,
@@ -86,8 +112,16 @@ object JournalLockManager {
                     super.onAuthenticationError(errorCode, errString)
                     when (errorCode) {
                         BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED,
-                        BiometricPrompt.BIOMETRIC_ERROR_CANCELED -> onFallbackToPin()
-                        else -> onError(errString?.toString() ?: "Biometric authentication failed.")
+                        BiometricPrompt.BIOMETRIC_ERROR_CANCELED,
+                        BiometricPrompt.BIOMETRIC_ERROR_NO_BIOMETRICS,
+                        BiometricPrompt.BIOMETRIC_ERROR_HW_UNAVAILABLE,
+                        BiometricPrompt.BIOMETRIC_ERROR_HW_NOT_PRESENT -> onFallbackToPin()
+                        BiometricPrompt.BIOMETRIC_ERROR_LOCKOUT,
+                        BiometricPrompt.BIOMETRIC_ERROR_LOCKOUT_PERMANENT -> {
+                            onError("Biometrics temporarily locked. Use your 4-digit PIN.")
+                            onFallbackToPin()
+                        }
+                        else -> onError(errString?.toString() ?: "Biometric authentication failed. Use your PIN.")
                     }
                 }
 
@@ -97,13 +131,18 @@ object JournalLockManager {
                 }
             }
         )
+        return cancellationSignal
     }
 
     /**
      * Derives a salted PBKDF2 hash of the PIN and encrypts (salt + hash) using an
      * Android Keystore AES-256-GCM key. Never stores the PIN in plain text.
      */
-    fun createEncryptedPinPayload(pin: String): String {
+    fun createEncryptedPinPayload(
+        pin: String,
+        keyProvider: KeyStoreKeyProvider = AndroidPinKeyProvider
+    ): String {
+        require(pin.length == 4 && pin.all { it.isDigit() }) { "PIN must be exactly 4 digits." }
         val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
         val hash = pbkdf2(pin, salt)
         val combined = ByteArray(salt.size + hash.size)
@@ -111,24 +150,34 @@ object JournalLockManager {
         System.arraycopy(hash, 0, combined, salt.size, hash.size)
 
         val cipher = Cipher.getInstance(AES_MODE)
-        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateSecretKey())
+        cipher.init(Cipher.ENCRYPT_MODE, keyProvider.getOrCreateKey())
         val iv = cipher.iv
         val ciphertext = cipher.doFinal(combined)
 
-        val ivB64 = Base64.encodeToString(iv, Base64.NO_WRAP)
-        val cipherB64 = Base64.encodeToString(ciphertext, Base64.NO_WRAP)
+        val ivB64 = Base64.getEncoder().encodeToString(iv)
+        val cipherB64 = Base64.getEncoder().encodeToString(ciphertext)
         return "$ivB64:$cipherB64"
     }
 
-    fun verifyPin(pin: String, encryptedPayload: String): Boolean {
+    fun verifyPin(
+        pin: String,
+        encryptedPayload: String,
+        keyProvider: KeyStoreKeyProvider = AndroidPinKeyProvider
+    ): Boolean {
+        if (pin.length != 4 || !pin.all { it.isDigit() }) return false
         if (encryptedPayload.isBlank() || !encryptedPayload.contains(":")) return false
         return runCatching {
             val parts = encryptedPayload.split(":", limit = 2)
-            val iv = Base64.decode(parts[0], Base64.NO_WRAP)
-            val ciphertext = Base64.decode(parts[1], Base64.NO_WRAP)
+            val iv = Base64.getDecoder().decode(parts[0])
+            val ciphertext = Base64.getDecoder().decode(parts[1])
+            if (iv.size != 12 || ciphertext.size <= 16) return false
 
             val cipher = Cipher.getInstance(AES_MODE)
-            cipher.init(Cipher.DECRYPT_MODE, getOrCreateSecretKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
+            cipher.init(
+                Cipher.DECRYPT_MODE,
+                keyProvider.getOrCreateKey(),
+                GCMParameterSpec(GCM_TAG_BITS, iv)
+            )
             val combined = cipher.doFinal(ciphertext)
             if (combined.size <= 16) return false
 
@@ -148,21 +197,12 @@ object JournalLockManager {
         }
     }
 
-    private fun getOrCreateSecretKey(): SecretKey {
-        val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
-        val existing = keyStore.getKey(KEY_ALIAS, null) as? SecretKey
-        if (existing != null) return existing
-
-        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
-        val spec = KeyGenParameterSpec.Builder(
-            KEY_ALIAS,
-            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
-        )
-            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-            .setKeySize(KEY_LENGTH_BITS)
-            .build()
-        generator.init(spec)
-        return generator.generateKey()
+    private fun findActivity(context: Context): Activity? {
+        var current: Context? = context
+        while (current is ContextWrapper) {
+            if (current is Activity) return current
+            current = current.baseContext
+        }
+        return null
     }
 }

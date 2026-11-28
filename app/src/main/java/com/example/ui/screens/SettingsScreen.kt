@@ -87,6 +87,7 @@ import com.example.security.JournalLockManager
 import com.example.ui.IronWillUiState
 import com.example.ui.components.GlassCard
 import com.example.ui.components.SetJournalPinDialog
+import com.example.ui.components.VerifyJournalPinDialog
 import com.example.ui.theme.DangerCrimson
 import com.example.ui.theme.LocalAppPalette
 import com.example.ui.theme.TextPrimary
@@ -97,7 +98,16 @@ import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZoneOffset
+import java.util.Locale
 import kotlinx.coroutines.launch
+
+private enum class PendingSensitiveAction {
+    DISABLE_LOCK,
+    CHANGE_PIN,
+    EXPORT_BACKUP,
+    COPY_BACKUP,
+    RESET_ALL
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -117,6 +127,8 @@ fun SettingsScreen(
     onExportBackup: suspend () -> String,
     onImportBackup: (String) -> Unit,
     onResetAllData: () -> Unit,
+    onVerifyPin: suspend (String) -> Boolean,
+    onBiometricUnlocked: () -> Unit,
     onShowMessage: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -138,6 +150,7 @@ fun SettingsScreen(
     var pasteBackupInput by rememberSaveable { mutableStateOf("") }
     var showPrivacyDialog by rememberSaveable { mutableStateOf(false) }
     var showAboutDialog by rememberSaveable { mutableStateOf(false) }
+    var pendingSensitiveAction by rememberSaveable { mutableStateOf<PendingSensitiveAction?>(null) }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -388,6 +401,7 @@ fun SettingsScreen(
                         icon = Icons.Rounded.AccessTime,
                         title = "Reminder Time",
                         subtitle = String.format(
+                            Locale.getDefault(),
                             "%02d:%02d daily",
                             uiState.settings.reminderHour,
                             uiState.settings.reminderMinute
@@ -458,7 +472,7 @@ fun SettingsScreen(
                                 if (wantEnable) {
                                     showSetupPinDialog = true
                                 } else {
-                                    onDisableJournalLock()
+                                    pendingSensitiveAction = PendingSensitiveAction.DISABLE_LOCK
                                 }
                             },
                             colors = SwitchDefaults.colors(
@@ -475,7 +489,7 @@ fun SettingsScreen(
                             icon = Icons.Rounded.Key,
                             title = "Change Journal PIN",
                             subtitle = "Protected via Android Keystore",
-                            onClick = { showChangePinDialog = true },
+                            onClick = { pendingSensitiveAction = PendingSensitiveAction.CHANGE_PIN },
                             testTag = "settings_change_pin_row"
                         )
 
@@ -575,7 +589,13 @@ fun SettingsScreen(
                         icon = Icons.Rounded.Upload,
                         title = "Export Progress Backup",
                         subtitle = "Save streak, journal, goals & settings as JSON",
-                        onClick = { exportLauncher.launch("iron_will_backup.json") },
+                        onClick = {
+                            if (uiState.settings.journalLockEnabled && !uiState.isJournalUnlocked) {
+                                pendingSensitiveAction = PendingSensitiveAction.EXPORT_BACKUP
+                            } else {
+                                exportLauncher.launch("iron_will_backup.json")
+                            }
+                        },
                         testTag = "settings_export_row"
                     )
                     SettingsActionRow(
@@ -590,10 +610,14 @@ fun SettingsScreen(
                         title = "Copy Backup JSON",
                         subtitle = "Copy full backup data directly to clipboard",
                         onClick = {
-                            scope.launch {
-                                val json = onExportBackup()
-                                ClipboardHelper.copyText(context, "Iron Will Backup", json)
-                                onShowMessage("Backup JSON copied to clipboard.")
+                            if (uiState.settings.journalLockEnabled && !uiState.isJournalUnlocked) {
+                                pendingSensitiveAction = PendingSensitiveAction.COPY_BACKUP
+                            } else {
+                                scope.launch {
+                                    val json = onExportBackup()
+                                    ClipboardHelper.copyText(context, "Iron Will Backup", json)
+                                    onShowMessage("Backup JSON copied to clipboard.")
+                                }
                             }
                         },
                         testTag = "settings_copy_backup_row"
@@ -613,7 +637,13 @@ fun SettingsScreen(
                         title = "Reset All Data",
                         subtitle = "Erase streak history, journal entries, and settings",
                         tint = DangerCrimson,
-                        onClick = { showResetAllDialog = true },
+                        onClick = {
+                            if (uiState.settings.journalLockEnabled && !uiState.isJournalUnlocked) {
+                                pendingSensitiveAction = PendingSensitiveAction.RESET_ALL
+                            } else {
+                                showResetAllDialog = true
+                            }
+                        },
                         testTag = "settings_reset_all_row"
                     )
                 }
@@ -942,6 +972,44 @@ fun SettingsScreen(
                 onUpdateJournalPin(pin)
                 showChangePinDialog = false
             }
+        )
+    }
+
+    pendingSensitiveAction?.let { action ->
+        val (dialogTitle, dialogMessage) = when (action) {
+            PendingSensitiveAction.DISABLE_LOCK ->
+                "Verify Identity" to "Enter your current PIN to disable Private Journal Lock."
+            PendingSensitiveAction.CHANGE_PIN ->
+                "Verify Identity" to "Enter your current PIN before choosing a new PIN."
+            PendingSensitiveAction.EXPORT_BACKUP, PendingSensitiveAction.COPY_BACKUP ->
+                "Unlock Protected Backup" to "Your private journal is locked. Verify your PIN to export journal entries."
+            PendingSensitiveAction.RESET_ALL ->
+                "Verify Identity" to "Verify your PIN before erasing protected app data."
+        }
+        VerifyJournalPinDialog(
+            title = dialogTitle,
+            message = dialogMessage,
+            biometricEnabled = uiState.settings.journalBiometricEnabled,
+            pinLockoutRemainingSeconds = uiState.pinLockoutRemainingSeconds,
+            onVerifyPin = onVerifyPin,
+            onBiometricVerified = onBiometricUnlocked,
+            onVerified = {
+                pendingSensitiveAction = null
+                when (action) {
+                    PendingSensitiveAction.DISABLE_LOCK -> onDisableJournalLock()
+                    PendingSensitiveAction.CHANGE_PIN -> showChangePinDialog = true
+                    PendingSensitiveAction.EXPORT_BACKUP -> exportLauncher.launch("iron_will_backup.json")
+                    PendingSensitiveAction.COPY_BACKUP -> {
+                        scope.launch {
+                            val json = onExportBackup()
+                            ClipboardHelper.copyText(context, "Iron Will Backup", json)
+                            onShowMessage("Backup JSON copied to clipboard.")
+                        }
+                    }
+                    PendingSensitiveAction.RESET_ALL -> showResetAllDialog = true
+                }
+            },
+            onDismiss = { pendingSensitiveAction = null }
         )
     }
 }

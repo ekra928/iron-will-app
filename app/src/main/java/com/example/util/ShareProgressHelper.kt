@@ -18,8 +18,10 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.core.content.FileProvider
 import com.example.domain.AppThemePalette
 import com.example.domain.ElapsedStreakTime
+import android.app.Activity
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Locale
 import kotlin.math.max
 
 data class ReportSharePayload(
@@ -57,8 +59,12 @@ object ShareProgressHelper {
 
         val sharedDir = File(context.cacheDir, "shared").apply { mkdirs() }
         val file = File(sharedDir, "iron_will_streak.png")
-        FileOutputStream(file).use { out ->
-            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+        try {
+            FileOutputStream(file).use { out ->
+                bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+            }
+        } finally {
+            bitmap.recycle()
         }
 
         val uri = FileProvider.getUriForFile(
@@ -81,7 +87,10 @@ object ShareProgressHelper {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
 
-        context.startActivity(Intent.createChooser(shareIntent, "Share Your Iron Will Progress"))
+        val chooser = Intent.createChooser(shareIntent, "Share Your Iron Will Progress").apply {
+            if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(chooser) }
     }
 
     fun shareReportImage(
@@ -92,8 +101,12 @@ object ShareProgressHelper {
         val bitmap = renderReportBitmap(payload, theme)
         val sharedDir = File(context.cacheDir, "shared").apply { mkdirs() }
         val file = File(sharedDir, "iron_will_report.png")
-        FileOutputStream(file).use { out ->
-            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+        try {
+            FileOutputStream(file).use { out ->
+                bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+            }
+        } finally {
+            bitmap.recycle()
         }
 
         val uri = FileProvider.getUriForFile(
@@ -115,7 +128,10 @@ object ShareProgressHelper {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
 
-        context.startActivity(Intent.createChooser(shareIntent, "Share ${payload.periodTitle}"))
+        val chooser = Intent.createChooser(shareIntent, "Share ${payload.periodTitle}").apply {
+            if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(chooser) }
     }
 
     private fun drawMountainBackdrop(canvas: Canvas, width: Int, height: Int, theme: AppThemePalette) {
@@ -272,7 +288,7 @@ object ShareProgressHelper {
             typeface = Typeface.MONOSPACE
         }
         canvas.drawText(
-            String.format("%02d  |  %02d  |  %02d", elapsed.hours, elapsed.minutes, elapsed.seconds),
+            String.format(Locale.getDefault(), "%02d  |  %02d  |  %02d", elapsed.hours, elapsed.minutes, elapsed.seconds),
             cx,
             cy + 100f,
             subTimePaint
@@ -294,7 +310,7 @@ object ShareProgressHelper {
         val pct = ((elapsed.totalMillis.toDouble() / (goalDays.coerceAtLeast(1) * 86_400_000.0)) * 100.0)
             .coerceIn(0.0, 100.0)
         canvas.drawText(
-            String.format("Target Goal: %d Days (%.0f%% Complete)", goalDays, pct),
+            String.format(Locale.getDefault(), "Target Goal: %d Days (%.0f%% Complete)", goalDays, pct),
             cx,
             1165f,
             footerPaint

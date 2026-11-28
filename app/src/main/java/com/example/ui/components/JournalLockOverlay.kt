@@ -32,7 +32,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
+import android.os.CancellationSignal
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -63,7 +65,8 @@ fun JournalLockGate(
     biometricEnabled: Boolean,
     onVerifyPin: suspend (String) -> Boolean,
     onBiometricUnlocked: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    pinLockoutRemainingSeconds: Int = 0
 ) {
     val palette = LocalAppPalette.current
     val context = LocalContext.current
@@ -73,10 +76,12 @@ fun JournalLockGate(
     var enteredPin by rememberSaveable { mutableStateOf("") }
     var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
     var isVerifying by remember { mutableStateOf(false) }
+    var activeSignal by remember { mutableStateOf<CancellationSignal?>(null) }
 
     fun launchBiometric() {
-        if (biometricEnabled && biometricSupported) {
-            JournalLockManager.showBiometricPrompt(
+        if (biometricEnabled && biometricSupported && pinLockoutRemainingSeconds == 0) {
+            activeSignal?.cancel()
+            activeSignal = JournalLockManager.showBiometricPrompt(
                 context = context,
                 onSuccess = onBiometricUnlocked,
                 onFallbackToPin = { /* stay on PIN screen */ },
@@ -85,8 +90,15 @@ fun JournalLockGate(
         }
     }
 
-    LaunchedEffect(biometricEnabled, biometricSupported) {
-        if (biometricEnabled && biometricSupported) {
+    DisposableEffect(Unit) {
+        onDispose {
+            activeSignal?.cancel()
+            activeSignal = null
+        }
+    }
+
+    LaunchedEffect(biometricEnabled, biometricSupported, pinLockoutRemainingSeconds) {
+        if (biometricEnabled && biometricSupported && pinLockoutRemainingSeconds == 0) {
             launchBiometric()
         }
     }
@@ -152,10 +164,15 @@ fun JournalLockGate(
                     }
                 }
 
-                if (errorMessage != null) {
+                val displayedError = if (pinLockoutRemainingSeconds > 0) {
+                    "Too many failed attempts. Try again in ${pinLockoutRemainingSeconds}s."
+                } else {
+                    errorMessage
+                }
+                if (displayedError != null) {
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
-                        text = errorMessage!!,
+                        text = displayedError,
                         style = MaterialTheme.typography.bodyMedium,
                         color = DangerCrimson,
                         textAlign = TextAlign.Center
@@ -218,7 +235,7 @@ fun JournalLockGate(
                                     else -> {
                                         PinKeyButton(
                                             onClick = {
-                                                if (enteredPin.length < 4 && !isVerifying) {
+                                                if (enteredPin.length < 4 && !isVerifying && pinLockoutRemainingSeconds == 0) {
                                                     val nextPin = enteredPin + key
                                                     enteredPin = nextPin
                                                     errorMessage = null
@@ -345,6 +362,127 @@ fun SetJournalPinDialog(
                 colors = ButtonDefaults.buttonColors(containerColor = palette.primaryAccent)
             ) {
                 Text("Save PIN", color = Color.White)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = TextSecondary)
+            }
+        }
+    )
+}
+
+@Composable
+fun VerifyJournalPinDialog(
+    title: String,
+    message: String,
+    biometricEnabled: Boolean,
+    pinLockoutRemainingSeconds: Int,
+    onVerifyPin: suspend (String) -> Boolean,
+    onBiometricVerified: () -> Unit,
+    onVerified: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val palette = LocalAppPalette.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val biometricSupported = remember(context) { JournalLockManager.isBiometricAvailable(context) }
+
+    var pin by rememberSaveable { mutableStateOf("") }
+    var errorMsg by rememberSaveable { mutableStateOf<String?>(null) }
+    var isVerifying by remember { mutableStateOf(false) }
+    var activeSignal by remember { mutableStateOf<CancellationSignal?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            activeSignal?.cancel()
+            activeSignal = null
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.surfaceCardElevated,
+        titleContentColor = TextPrimary,
+        textContentColor = TextSecondary,
+        title = { Text(title, style = MaterialTheme.typography.titleLarge) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(text = message, style = MaterialTheme.typography.bodyMedium)
+                val lockoutText = if (pinLockoutRemainingSeconds > 0) {
+                    "Too many failed attempts. Try again in ${pinLockoutRemainingSeconds}s."
+                } else {
+                    errorMsg
+                }
+                OutlinedTextField(
+                    value = pin,
+                    onValueChange = {
+                        if (it.length <= 4 && it.all { c -> c.isDigit() }) {
+                            pin = it
+                            errorMsg = null
+                        }
+                    },
+                    label = { Text("Current 4-Digit PIN") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    singleLine = true,
+                    enabled = !isVerifying && pinLockoutRemainingSeconds == 0,
+                    isError = lockoutText != null,
+                    supportingText = lockoutText?.let { msg -> { Text(msg) } },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (biometricEnabled && biometricSupported && pinLockoutRemainingSeconds == 0) {
+                    OutlinedButton(
+                        onClick = {
+                            activeSignal?.cancel()
+                            activeSignal = JournalLockManager.showBiometricPrompt(
+                                context = context,
+                                title = title,
+                                subtitle = message,
+                                onSuccess = {
+                                    onBiometricVerified()
+                                    onVerified()
+                                },
+                                onFallbackToPin = { /* stay in dialog */ },
+                                onError = { err -> errorMsg = err }
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Fingerprint,
+                            contentDescription = null,
+                            tint = palette.secondaryAccent
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Verify with Biometrics", color = TextPrimary)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (pin.length != 4) {
+                        errorMsg = "Enter your 4-digit PIN."
+                    } else if (!isVerifying && pinLockoutRemainingSeconds == 0) {
+                        isVerifying = true
+                        scope.launch {
+                            val ok = onVerifyPin(pin)
+                            isVerifying = false
+                            if (ok) {
+                                onVerified()
+                            } else {
+                                pin = ""
+                                errorMsg = "Incorrect PIN."
+                            }
+                        }
+                    }
+                },
+                enabled = !isVerifying && pinLockoutRemainingSeconds == 0,
+                colors = ButtonDefaults.buttonColors(containerColor = palette.primaryAccent)
+            ) {
+                Text("Verify", color = Color.White)
             }
         },
         dismissButton = {

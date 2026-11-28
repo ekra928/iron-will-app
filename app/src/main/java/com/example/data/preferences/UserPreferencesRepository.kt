@@ -36,7 +36,29 @@ data class UserSettings(
     val journalLockTimeoutMinutes: Int = 0
 )
 
-class UserPreferencesRepository(private val context: Context) {
+interface SettingsStore {
+    val userSettings: Flow<UserSettings>
+    suspend fun ensureInitialized(defaultNowMillis: Long = System.currentTimeMillis())
+    suspend fun getSnapshot(): UserSettings
+    suspend fun setStreakStartTimestamp(timestampMillis: Long)
+    suspend fun recordReset(newStartTimestampMillis: Long, previousDurationMillis: Long)
+    suspend fun updateBestStreakIfGreater(durationMillis: Long)
+    suspend fun setTheme(themeId: String)
+    suspend fun setCustomQuote(quote: String)
+    suspend fun setBadge(label: String, iconId: String)
+    suspend fun setActiveGoal(days: Int, milestoneTitle: String? = null)
+    suspend fun setPersonalMilestoneTitle(title: String)
+    suspend fun setReminder(enabled: Boolean, hour: Int, minute: Int)
+    suspend fun markGoalNotified(days: Int)
+    suspend fun addUnlockedAchievements(ids: Set<String>)
+    suspend fun setJournalLock(enabled: Boolean, encryptedPinPayload: String? = null)
+    suspend fun setJournalBiometricEnabled(enabled: Boolean)
+    suspend fun setJournalLockTimeoutMinutes(minutes: Int)
+    suspend fun restoreSettings(settings: UserSettings)
+    suspend fun resetAll(nowMillis: Long = System.currentTimeMillis())
+}
+
+class UserPreferencesRepository(private val context: Context) : SettingsStore {
 
     private object Keys {
         val STREAK_START_MILLIS = longPreferencesKey("streak_start_millis")
@@ -59,7 +81,7 @@ class UserPreferencesRepository(private val context: Context) {
         val JOURNAL_LOCK_TIMEOUT_MIN = intPreferencesKey("journal_lock_timeout_min")
     }
 
-    val userSettings: Flow<UserSettings> = context.dataStore.data.map { prefs ->
+    override val userSettings: Flow<UserSettings> = context.dataStore.data.map { prefs ->
         val unlockedRaw = prefs[Keys.UNLOCKED_ACHIEVEMENTS_CSV].orEmpty()
         val unlockedSet = unlockedRaw.split(",")
             .map { it.trim() }
@@ -88,7 +110,7 @@ class UserPreferencesRepository(private val context: Context) {
         )
     }
 
-    suspend fun ensureInitialized(defaultNowMillis: Long = System.currentTimeMillis()) {
+    override suspend fun ensureInitialized(defaultNowMillis: Long) {
         context.dataStore.edit { prefs ->
             if (!prefs.contains(Keys.STREAK_START_MILLIS)) {
                 prefs[Keys.STREAK_START_MILLIS] = defaultNowMillis
@@ -96,16 +118,16 @@ class UserPreferencesRepository(private val context: Context) {
         }
     }
 
-    suspend fun getSnapshot(): UserSettings = userSettings.first()
+    override suspend fun getSnapshot(): UserSettings = userSettings.first()
 
-    suspend fun setStreakStartTimestamp(timestampMillis: Long) {
+    override suspend fun setStreakStartTimestamp(timestampMillis: Long) {
         context.dataStore.edit { prefs ->
             prefs[Keys.STREAK_START_MILLIS] = timestampMillis
             prefs[Keys.GOAL_NOTIFIED_DAYS] = 0
         }
     }
 
-    suspend fun recordReset(newStartTimestampMillis: Long, previousDurationMillis: Long) {
+    override suspend fun recordReset(newStartTimestampMillis: Long, previousDurationMillis: Long) {
         context.dataStore.edit { prefs ->
             val currentBest = prefs[Keys.BEST_STREAK_MILLIS] ?: 0L
             if (previousDurationMillis > currentBest) {
@@ -117,7 +139,7 @@ class UserPreferencesRepository(private val context: Context) {
         }
     }
 
-    suspend fun updateBestStreakIfGreater(durationMillis: Long) {
+    override suspend fun updateBestStreakIfGreater(durationMillis: Long) {
         context.dataStore.edit { prefs ->
             val currentBest = prefs[Keys.BEST_STREAK_MILLIS] ?: 0L
             if (durationMillis > currentBest) {
@@ -126,24 +148,24 @@ class UserPreferencesRepository(private val context: Context) {
         }
     }
 
-    suspend fun setTheme(themeId: String) {
+    override suspend fun setTheme(themeId: String) {
         context.dataStore.edit { it[Keys.SELECTED_THEME_ID] = themeId }
     }
 
-    suspend fun setCustomQuote(quote: String) {
+    override suspend fun setCustomQuote(quote: String) {
         context.dataStore.edit {
             it[Keys.CUSTOM_QUOTE] = quote.ifBlank { "All The Pain, All The Gain" }
         }
     }
 
-    suspend fun setBadge(label: String, iconId: String) {
+    override suspend fun setBadge(label: String, iconId: String) {
         context.dataStore.edit {
             it[Keys.BADGE_LABEL] = label.ifBlank { "Firm Believer" }
             it[Keys.BADGE_ICON_ID] = iconId
         }
     }
 
-    suspend fun setActiveGoal(days: Int, milestoneTitle: String? = null) {
+    override suspend fun setActiveGoal(days: Int, milestoneTitle: String?) {
         context.dataStore.edit { prefs ->
             prefs[Keys.ACTIVE_GOAL_DAYS] = days.coerceAtLeast(1)
             if (milestoneTitle != null) {
@@ -153,13 +175,13 @@ class UserPreferencesRepository(private val context: Context) {
         }
     }
 
-    suspend fun setPersonalMilestoneTitle(title: String) {
+    override suspend fun setPersonalMilestoneTitle(title: String) {
         context.dataStore.edit {
             it[Keys.PERSONAL_MILESTONE_TITLE] = title.ifBlank { "Forge Unbreakable Focus" }
         }
     }
 
-    suspend fun setReminder(enabled: Boolean, hour: Int, minute: Int) {
+    override suspend fun setReminder(enabled: Boolean, hour: Int, minute: Int) {
         context.dataStore.edit { prefs ->
             prefs[Keys.REMINDER_ENABLED] = enabled
             prefs[Keys.REMINDER_HOUR] = hour.coerceIn(0, 23)
@@ -167,11 +189,11 @@ class UserPreferencesRepository(private val context: Context) {
         }
     }
 
-    suspend fun markGoalNotified(days: Int) {
+    override suspend fun markGoalNotified(days: Int) {
         context.dataStore.edit { it[Keys.GOAL_NOTIFIED_DAYS] = days }
     }
 
-    suspend fun addUnlockedAchievements(ids: Set<String>) {
+    override suspend fun addUnlockedAchievements(ids: Set<String>) {
         if (ids.isEmpty()) return
         context.dataStore.edit { prefs ->
             val existing = prefs[Keys.UNLOCKED_ACHIEVEMENTS_CSV]
@@ -185,7 +207,7 @@ class UserPreferencesRepository(private val context: Context) {
         }
     }
 
-    suspend fun setJournalLock(enabled: Boolean, encryptedPinPayload: String? = null) {
+    override suspend fun setJournalLock(enabled: Boolean, encryptedPinPayload: String?) {
         context.dataStore.edit { prefs ->
             prefs[Keys.JOURNAL_LOCK_ENABLED] = enabled
             if (encryptedPinPayload != null) {
@@ -194,15 +216,15 @@ class UserPreferencesRepository(private val context: Context) {
         }
     }
 
-    suspend fun setJournalBiometricEnabled(enabled: Boolean) {
+    override suspend fun setJournalBiometricEnabled(enabled: Boolean) {
         context.dataStore.edit { it[Keys.JOURNAL_BIOMETRIC_ENABLED] = enabled }
     }
 
-    suspend fun setJournalLockTimeoutMinutes(minutes: Int) {
+    override suspend fun setJournalLockTimeoutMinutes(minutes: Int) {
         context.dataStore.edit { it[Keys.JOURNAL_LOCK_TIMEOUT_MIN] = minutes.coerceAtLeast(0) }
     }
 
-    suspend fun restoreSettings(settings: UserSettings) {
+    override suspend fun restoreSettings(settings: UserSettings) {
         context.dataStore.edit { prefs ->
             prefs[Keys.STREAK_START_MILLIS] = settings.streakStartTimestampMillis
             prefs[Keys.BEST_STREAK_MILLIS] = settings.bestStreakMillis
@@ -221,7 +243,7 @@ class UserPreferencesRepository(private val context: Context) {
         }
     }
 
-    suspend fun resetAll(nowMillis: Long = System.currentTimeMillis()) {
+    override suspend fun resetAll(nowMillis: Long) {
         context.dataStore.edit { prefs ->
             prefs.clear()
             prefs[Keys.STREAK_START_MILLIS] = nowMillis

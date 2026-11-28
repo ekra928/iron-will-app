@@ -86,8 +86,8 @@ fun ProgressReportScreen(
     val periodTitle = if (periodTab == 0) "Weekly Report (7 Days)" else "Monthly Report (30 Days)"
 
     val zone = remember { ZoneId.systemDefault() }
-    val today = remember { LocalDate.now() }
-    val cutoffMillis = remember(periodDays) {
+    val today = remember(uiState.todayScore.dateIso) { LocalDate.parse(uiState.todayScore.dateIso) }
+    val cutoffMillis = remember(today, periodDays) {
         today.minusDays((periodDays - 1).toLong())
             .atStartOfDay(zone)
             .toInstant()

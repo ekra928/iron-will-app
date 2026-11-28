@@ -94,9 +94,9 @@ fun CalendarHeatmapScreen(
     BackHandler(onBack = onBack)
 
     val palette = LocalAppPalette.current
-    val today = remember { LocalDate.now() }
+    val today = remember(uiState.todayScore.dateIso) { LocalDate.parse(uiState.todayScore.dateIso) }
     var currentMonthOffset by rememberSaveable { mutableStateOf(0) }
-    val displayedMonth = remember(currentMonthOffset) {
+    val displayedMonth = remember(today, currentMonthOffset) {
         YearMonth.from(today).plusMonths(currentMonthOffset.toLong())
     }
     var selectedDayStatus by remember { mutableStateOf<DayCalendarStatus?>(null) }

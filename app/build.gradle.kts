@@ -16,8 +16,8 @@ android {
     applicationId = "com.ironwill.norelapse"
     minSdk = 26
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0.0"
+    versionCode = providers.gradleProperty("versionCode").map { it.toInt() }.getOrElse(1)
+    versionName = providers.gradleProperty("versionName").getOrElse("1.0.0")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

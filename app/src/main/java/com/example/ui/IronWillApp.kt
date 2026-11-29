@@ -9,13 +9,18 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.EmojiEvents
@@ -44,7 +49,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -113,11 +120,13 @@ fun IronWillApp(viewModel: IronWillViewModel) {
     val snackbarHostState = remember { SnackbarHostState() }
     val lifecycleOwner = LocalLifecycleOwner.current
     val appContext = LocalContext.current
+    var resumeTick by remember { mutableIntStateOf(0) }
 
     DisposableEffect(lifecycleOwner, appContext) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_START -> viewModel.onAppForegrounded()
+                Lifecycle.Event.ON_RESUME -> resumeTick++
                 Lifecycle.Event.ON_STOP -> {
                     val isChangingConfig = findHostActivity(appContext)?.isChangingConfigurations == true
                     viewModel.onAppBackgrounded(isChangingConfig)
@@ -226,9 +235,12 @@ fun IronWillApp(viewModel: IronWillViewModel) {
                         if (showChrome && useNavigationRail) {
                             NavigationRail(
                                 containerColor = palette.navBarBg.copy(alpha = 0.95f),
+                                windowInsets = WindowInsets(0, 0, 0, 0),
                                 modifier = Modifier
                                     .fillMaxHeight()
                                     .statusBarsPadding()
+                                    .navigationBarsPadding()
+                                    .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Start))
                             ) {
                                 bottomNavTabs.forEach { tab ->
                                     val selected = currentDestination?.hierarchy?.any {
@@ -268,6 +280,24 @@ fun IronWillApp(viewModel: IronWillViewModel) {
                                 .weight(1f)
                                 .fillMaxHeight()
                                 .statusBarsPadding()
+                                .then(
+                                    if (!showChrome || useNavigationRail) {
+                                        Modifier.navigationBarsPadding()
+                                    } else {
+                                        Modifier.windowInsetsPadding(
+                                            WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal)
+                                        )
+                                    }
+                                )
+                                .windowInsetsPadding(
+                                    WindowInsets.displayCutout.only(
+                                        if (showChrome && useNavigationRail) {
+                                            WindowInsetsSides.End
+                                        } else {
+                                            WindowInsetsSides.Horizontal
+                                        }
+                                    )
+                                )
                         ) {
                             NavHost(
                                 navController = navController,
@@ -280,13 +310,19 @@ fun IronWillApp(viewModel: IronWillViewModel) {
                                         uiState = uiState,
                                         onOpenAchievements = { navigateToTab(Routes.ACHIEVEMENTS) },
                                         onOpenDisciplineLevels = {
-                                            navController.navigate(Routes.DISCIPLINE_LEVELS)
+                                            navController.navigate(Routes.DISCIPLINE_LEVELS) {
+                                                launchSingleTop = true
+                                            }
                                         },
                                         onOpenCalendar = {
-                                            navController.navigate(Routes.CALENDAR_HEATMAP)
+                                            navController.navigate(Routes.CALENDAR_HEATMAP) {
+                                                launchSingleTop = true
+                                            }
                                         },
                                         onOpenReports = {
-                                            navController.navigate(Routes.PROGRESS_REPORT)
+                                            navController.navigate(Routes.PROGRESS_REPORT) {
+                                                launchSingleTop = true
+                                            }
                                         },
                                         onResetStreak = { note -> viewModel.resetStreak(note) },
                                         onCustomizeBadge = { label, iconId ->
@@ -329,17 +365,25 @@ fun IronWillApp(viewModel: IronWillViewModel) {
                                         onDeleteStreakRecord = { id ->
                                             viewModel.deleteStreakRecord(id)
                                         },
-                                        onVerifyPin = { pin -> viewModel.verifyAndUnlockJournalPin(pin) },
+                                        onVerifyPinDetailed = { pin ->
+                                            viewModel.verifyAndUnlockJournalPinDetailed(pin)
+                                        },
                                         onBiometricUnlocked = { viewModel.markJournalBiometricUnlocked() },
+                                        onForgotPinEraseJournal = { viewModel.resetForgottenJournalLock() },
                                         onLockNow = { viewModel.lockJournalManually() },
                                         onTouchSession = { viewModel.touchJournalSession() },
                                         onOpenCalendar = {
-                                            navController.navigate(Routes.CALENDAR_HEATMAP)
+                                            navController.navigate(Routes.CALENDAR_HEATMAP) {
+                                                launchSingleTop = true
+                                            }
                                         },
                                         onOpenReports = {
-                                            navController.navigate(Routes.PROGRESS_REPORT)
+                                            navController.navigate(Routes.PROGRESS_REPORT) {
+                                                launchSingleTop = true
+                                            }
                                         },
-                                        onShowMessage = { msg -> viewModel.showMessage(msg) }
+                                        onShowMessage = { msg -> viewModel.showMessage(msg) },
+                                        resumeTick = resumeTick
                                     )
                                 }
 
@@ -380,11 +424,16 @@ fun IronWillApp(viewModel: IronWillViewModel) {
                                             viewModel.setJournalLockTimeoutMinutes(minutes)
                                         },
                                         onExportBackup = { viewModel.exportBackupDetails() },
+                                        onPrepareBackupPreview = { json -> viewModel.prepareBackupPreview(json) },
                                         onImportBackup = { json -> viewModel.importBackupJson(json) },
                                         onResetAllData = { viewModel.resetAllData() },
-                                        onVerifyPin = { pin -> viewModel.verifyAndUnlockJournalPin(pin) },
+                                        onVerifyPinDetailed = { pin ->
+                                            viewModel.verifyAndUnlockJournalPinDetailed(pin)
+                                        },
                                         onBiometricUnlocked = { viewModel.markJournalBiometricUnlocked() },
-                                        onShowMessage = { msg -> viewModel.showMessage(msg) }
+                                        onExternalPickerLaunched = { viewModel.markExternalFlowLaunched() },
+                                        onShowMessage = { msg -> viewModel.showMessage(msg) },
+                                        resumeTick = resumeTick
                                     )
                                 }
 
@@ -405,7 +454,8 @@ fun IronWillApp(viewModel: IronWillViewModel) {
                                 composable(Routes.PROGRESS_REPORT) {
                                     ProgressReportScreen(
                                         uiState = uiState,
-                                        onBack = { navController.popBackStack() }
+                                        onBack = { navController.popBackStack() },
+                                        onShowMessage = { msg -> viewModel.showMessage(msg) }
                                     )
                                 }
                             }

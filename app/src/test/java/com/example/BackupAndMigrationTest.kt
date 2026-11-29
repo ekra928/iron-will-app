@@ -124,6 +124,26 @@ class BackupAndMigrationTest {
             state.value = state.value.copy(journalLockTimeoutMinutes = minutes)
         }
 
+        override suspend fun setPinLockoutState(
+            failedAttempts: Int,
+            lockoutStage: Int,
+            lockoutUntilElapsedMillis: Long,
+            lockoutSetAtElapsedMillis: Long,
+            lockoutBootCount: Int
+        ) {
+            state.value = state.value.copy(
+                pinFailedAttempts = failedAttempts,
+                pinLockoutStage = lockoutStage,
+                pinLockoutUntilElapsedMillis = lockoutUntilElapsedMillis,
+                pinLockoutSetAtElapsedMillis = lockoutSetAtElapsedMillis,
+                pinLockoutBootCount = lockoutBootCount
+            )
+        }
+
+        override suspend fun clearPinLockoutState() {
+            setPinLockoutState(0, 0, 0L, 0L, -1)
+        }
+
         override suspend fun restoreSettings(settings: UserSettings) {
             state.value = settings
         }
@@ -671,5 +691,136 @@ class BackupAndMigrationTest {
         val bad = repo.importBackupJson(fractionalJson)
         assertTrue(bad.isFailure)
         assertEquals("Restored Note", repo.journalEntries.first().single().title)
+    }
+
+    @Test
+    fun resetForgottenJournalLock_erasesOnlyJournalAndLockWhilePreservingStreakGoalsAndTheme() = runTest {
+        val crypto = JournalCryptoManager(InMemoryAesKeyProvider())
+        val settingsStore = FakeSettingsStore(
+            UserSettings(
+                streakStartTimestampMillis = 1_700_000_000_000L,
+                bestStreakMillis = 900_000_000L,
+                selectedThemeId = "royal_amethyst",
+                journalLockEnabled = true,
+                journalPinEncrypted = "encrypted-pin",
+                pinFailedAttempts = 3,
+                pinLockoutStage = 1,
+                pinLockoutUntilElapsedMillis = 99_999L,
+                pinLockoutSetAtElapsedMillis = 69_999L,
+                pinLockoutBootCount = 4
+            )
+        )
+        val streakDao = FakeStreakDao(
+            listOf(StreakRecordEntity(1L, 1_699_000_000_000L, 1_699_500_000_000L, 500_000_000L, "Beginner"))
+        )
+        val journalDao = FakeJournalDao(
+            listOf(
+                JournalEntryEntity(1L, crypto.encrypt("Private"), crypto.encrypt("Secret body"), "Note", "Focused", 5, 1_700_010_000_000L)
+            )
+        )
+        val goalDao = FakeGoalDao(listOf(GoalMilestoneEntity(1L, 30, "30-Day Mastery", "Stay strong")))
+        val scoreDao = FakeDailyScoreDao(listOf(DailyScoreEntity("2025-01-15", 80, 40, 25, 15, 1_700_010_000_000L)))
+
+        val repo = buildTransactionalRepository(settingsStore, streakDao, journalDao, goalDao, scoreDao, crypto)
+        repo.resetForgottenJournalLock()
+
+        assertTrue(journalDao.getAllEntriesSnapshot().isEmpty())
+        val updatedSettings = repo.userSettings.first()
+        assertFalse(updatedSettings.journalLockEnabled)
+        assertEquals("", updatedSettings.journalPinEncrypted)
+        assertEquals(0, updatedSettings.pinFailedAttempts)
+        assertEquals(0, updatedSettings.pinLockoutStage)
+        assertEquals(0L, updatedSettings.pinLockoutUntilElapsedMillis)
+
+        // Streak, history, goals, daily scores, and theme must remain intact
+        assertEquals(1_700_000_000_000L, updatedSettings.streakStartTimestampMillis)
+        assertEquals("royal_amethyst", updatedSettings.selectedThemeId)
+        assertEquals(1, streakDao.getAllRecordsSnapshot().size)
+        assertEquals(1, goalDao.getAllGoalsSnapshot().size)
+        assertEquals(1, scoreDao.getAllScoresSnapshot().size)
+    }
+
+    @Test
+    fun prepareBackupPreview_validatesAndRejectsWithoutMutatingExistingState() = runTest {
+        val crypto = JournalCryptoManager(InMemoryAesKeyProvider())
+        val foreignCrypto = JournalCryptoManager(InMemoryAesKeyProvider())
+        val repo = buildTransactionalRepository(
+            FakeSettingsStore(UserSettings(streakStartTimestampMillis = 1_700_000_000_000L, customQuote = "Untouched")),
+            FakeStreakDao(),
+            FakeJournalDao(listOf(JournalEntryEntity(1L, crypto.encrypt("Original"), crypto.encrypt("Body"), "Note", "Calm", 2, 1_700_000_000_000L))),
+            FakeGoalDao(),
+            FakeDailyScoreDao(),
+            crypto
+        )
+
+        val validBackup = """
+            {
+              "app": "IronWillNoRelapse",
+              "version": 2,
+              "settings": { "streakStartTimestampMillis": 1700000000000 },
+              "streakHistory": [
+                { "startTimestampMillis": 1699000000000, "endTimestampMillis": 1699100000000, "durationMillis": 100000000, "peakLevelName": "Initiate" }
+              ],
+              "journalEntries": [
+                { "title": "Preview A", "content": "Body A", "category": "Note", "mood": "Calm", "streakDaysAtTime": 1, "createdAtMillis": 1700000000000 },
+                { "title": "Preview B", "content": "Body B", "category": "Victory", "mood": "Strong", "streakDaysAtTime": 2, "createdAtMillis": 1700005000000 }
+              ],
+              "goals": [],
+              "dailyScores": []
+            }
+        """.trimIndent()
+
+        val previewOk = repo.prepareBackupPreview(validBackup)
+        assertTrue(previewOk.isSuccess)
+        assertEquals(1, previewOk.getOrThrow().streakCount)
+        assertEquals(2, previewOk.getOrThrow().journalCount)
+        // Must NOT have mutated existing repository state
+        assertEquals("Original", repo.journalEntries.first().single().title)
+        assertEquals("Untouched", repo.userSettings.first().customQuote)
+
+        val foreignCipher = foreignCrypto.encrypt("Cannot read")
+        val badForeign = validBackup.replace("Preview A", foreignCipher)
+        assertTrue(repo.prepareBackupPreview(badForeign).isFailure)
+        assertTrue(repo.prepareBackupPreview("{broken").isFailure)
+    }
+
+    @Test
+    fun updateStreakStartDate_clampsFutureDatesAndRecalculatesStoredDailyScores() = runTest {
+        val zone = java.time.ZoneId.systemDefault()
+        val today = java.time.LocalDate.now(zone)
+        val threeDaysAgo = today.minusDays(3)
+        val crypto = JournalCryptoManager(InMemoryAesKeyProvider())
+
+        val scoreDao = FakeDailyScoreDao(
+            listOf(
+                DailyScoreEntity(
+                    dateIso = threeDaysAgo.toString(),
+                    score = 99,
+                    streakPoints = 50,
+                    journalPoints = 25,
+                    goalPoints = 24,
+                    updatedAtMillis = 1_700_000_000_000L
+                )
+            )
+        )
+        val repo = buildTransactionalRepository(
+            FakeSettingsStore(UserSettings(streakStartTimestampMillis = 1_700_000_000_000L, activeGoalDays = 30)),
+            FakeStreakDao(),
+            FakeJournalDao(),
+            FakeGoalDao(),
+            scoreDao,
+            crypto
+        )
+
+        // Future date must be clamped to <= System.currentTimeMillis()
+        val futureMillis = System.currentTimeMillis() + 86_400_000L * 10
+        repo.updateStreakStartDate(futureMillis)
+        assertTrue(repo.userSettings.first().streakStartTimestampMillis <= System.currentTimeMillis())
+
+        // With streak start now (today), threeDaysAgo had no active streak/journal -> recalculated score drops to 0
+        val recalculated = scoreDao.getAllScoresSnapshot().single()
+        assertEquals(threeDaysAgo.toString(), recalculated.dateIso)
+        assertEquals(0, recalculated.score)
+        assertEquals(0, recalculated.streakPoints)
     }
 }

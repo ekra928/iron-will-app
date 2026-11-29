@@ -1,9 +1,11 @@
 package com.example
 
 import com.example.security.DecryptionResult
+import com.example.security.EncryptionResult
 import com.example.security.JournalCryptoManager
 import com.example.security.JournalLockManager
 import com.example.security.KeyStoreKeyProvider
+import com.example.security.PinVerificationResult
 import java.util.Base64
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -21,6 +23,12 @@ class JournalSecurityTest {
         }.generateKey()
 
         override fun getOrCreateKey(): SecretKey = key
+    }
+
+    private class FailingKeyProvider : KeyStoreKeyProvider {
+        override fun getOrCreateKey(): SecretKey {
+            throw IllegalStateException("Keystore temporarily unavailable")
+        }
     }
 
     @Test
@@ -82,6 +90,13 @@ class JournalSecurityTest {
     }
 
     @Test
+    fun journalCrypto_encryptResultReportsFailureWithoutThrowingWhenKeystoreFails() {
+        val failingCrypto = JournalCryptoManager(FailingKeyProvider())
+        val result = failingCrypto.encryptResult("Sensitive reflection")
+        assertTrue(result is EncryptionResult.Failure)
+    }
+
+    @Test
     fun journalLockManager_hashesAndEncryptsPinAndRejectsInvalidOrTamperedPayloads() {
         val keyProvider = InMemoryAesKeyProvider()
         val pin = "4829"
@@ -103,5 +118,32 @@ class JournalSecurityTest {
         }
         val tamperedPayload = "${parts[0]}:${Base64.getEncoder().encodeToString(tamperedCipher)}"
         assertFalse(JournalLockManager.verifyPin(pin, tamperedPayload, keyProvider))
+    }
+
+    @Test
+    fun journalLockManager_supportsSixDigitPinsAndDetailedVerificationOutcomes() {
+        val keyProvider = InMemoryAesKeyProvider()
+        val sixDigitPin = "194827"
+        assertTrue(JournalLockManager.isValidPinFormat(sixDigitPin))
+        assertFalse(JournalLockManager.isValidPinFormat("12345"))
+        assertFalse(JournalLockManager.isValidPinFormat("1234567"))
+
+        val created = JournalLockManager.createEncryptedPinPayloadResult(sixDigitPin, keyProvider)
+        assertTrue(created.isSuccess)
+        val payload = created.getOrThrow()
+
+        assertEquals(
+            PinVerificationResult.Valid,
+            JournalLockManager.verifyPinDetailed(sixDigitPin, payload, keyProvider)
+        )
+        assertEquals(
+            PinVerificationResult.InvalidPin,
+            JournalLockManager.verifyPinDetailed("194828", payload, keyProvider)
+        )
+        assertEquals(
+            PinVerificationResult.KeystoreUnavailable,
+            JournalLockManager.verifyPinDetailed(sixDigitPin, payload, FailingKeyProvider())
+        )
+        assertTrue(JournalLockManager.createEncryptedPinPayloadResult(sixDigitPin, FailingKeyProvider()).isFailure)
     }
 }

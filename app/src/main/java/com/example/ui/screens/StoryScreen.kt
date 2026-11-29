@@ -63,6 +63,7 @@ import com.example.data.local.StreakRecordEntity
 import com.example.domain.DisciplineCatalog
 import com.example.security.JournalCryptoManager
 import com.example.ui.IronWillUiState
+import com.example.ui.PinCheckOutcome
 import com.example.ui.components.GlassCard
 import com.example.ui.components.JournalLockGate
 import com.example.ui.theme.LocalAppPalette
@@ -78,13 +79,15 @@ fun StoryScreen(
     onUpdateJournalEntry: (JournalEntryEntity) -> Unit,
     onDeleteJournalEntry: (Long) -> Unit,
     onDeleteStreakRecord: (Long) -> Unit,
-    onVerifyPin: suspend (String) -> Boolean,
+    onVerifyPinDetailed: suspend (String) -> PinCheckOutcome,
     onBiometricUnlocked: () -> Unit,
+    onForgotPinEraseJournal: () -> Unit,
     onLockNow: () -> Unit,
     onTouchSession: () -> Unit = {},
     onOpenCalendar: () -> Unit,
     onOpenReports: () -> Unit,
     onShowMessage: (String) -> Unit,
+    resumeTick: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalAppPalette.current
@@ -92,7 +95,10 @@ fun StoryScreen(
     var selectedSection by rememberSaveable { mutableIntStateOf(0) } // 0 = Journal, 1 = Streak History
     var selectedCategoryFilter by rememberSaveable { mutableStateOf("All") }
     var showEditorDialog by rememberSaveable { mutableStateOf(false) }
-    var editingEntry by remember { mutableStateOf<JournalEntryEntity?>(null) }
+    var editingEntryId by rememberSaveable { mutableStateOf<Long?>(null) }
+    val editingEntry = remember(editingEntryId, uiState.journalEntries) {
+        editingEntryId?.let { id -> uiState.journalEntries.firstOrNull { it.id == id } }
+    }
 
     val categories = listOf("All", "Note", "Victory", "Urge Overcome", "Reflection")
     val filteredJournal = remember(uiState.journalEntries, selectedCategoryFilter) {
@@ -226,8 +232,10 @@ fun StoryScreen(
                     JournalLockGate(
                         biometricEnabled = uiState.settings.journalBiometricEnabled,
                         pinLockoutRemainingSeconds = uiState.pinLockoutRemainingSeconds,
-                        onVerifyPin = onVerifyPin,
+                        onVerifyPinDetailed = onVerifyPinDetailed,
                         onBiometricUnlocked = onBiometricUnlocked,
+                        onForgotPinEraseJournal = onForgotPinEraseJournal,
+                        resumeTick = resumeTick,
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f)
@@ -302,12 +310,17 @@ fun StoryScreen(
                                                 append(entry.content)
                                             }
                                         }
-                                        ClipboardHelper.copyText(context, "Journal Entry", copyBody)
+                                        ClipboardHelper.copyText(
+                                            context = context,
+                                            label = "Journal Entry",
+                                            text = copyBody,
+                                            isSensitive = true
+                                        )
                                         onShowMessage("Journal entry copied to clipboard.")
                                     },
                                     onEdit = {
                                         onTouchSession()
-                                        editingEntry = entry
+                                        editingEntryId = entry.id
                                         showEditorDialog = true
                                     },
                                     onDelete = {
@@ -352,7 +365,7 @@ fun StoryScreen(
             FloatingActionButton(
                 onClick = {
                     onTouchSession()
-                    editingEntry = null
+                    editingEntryId = null
                     showEditorDialog = true
                 },
                 containerColor = palette.primaryAccent,
@@ -372,7 +385,7 @@ fun StoryScreen(
             initialEntry = editingEntry,
             onDismiss = {
                 showEditorDialog = false
-                editingEntry = null
+                editingEntryId = null
             },
             onSave = { title, content, category, mood ->
                 val existing = editingEntry
@@ -389,7 +402,7 @@ fun StoryScreen(
                     )
                 }
                 showEditorDialog = false
-                editingEntry = null
+                editingEntryId = null
             }
         )
     }

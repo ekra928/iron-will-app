@@ -23,6 +23,8 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
 import kotlin.math.max
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 data class ReportSharePayload(
     val periodTitle: String,
@@ -39,7 +41,7 @@ data class ReportSharePayload(
 
 object ShareProgressHelper {
 
-    fun shareProgressImage(
+    suspend fun shareProgressImage(
         context: Context,
         elapsed: ElapsedStreakTime,
         levelName: String,
@@ -47,91 +49,103 @@ object ShareProgressHelper {
         quote: String,
         goalDays: Int,
         theme: AppThemePalette
-    ) {
-        val bitmap = renderProgressBitmap(
-            elapsed = elapsed,
-            levelName = levelName,
-            badgeLabel = badgeLabel,
-            quote = quote,
-            goalDays = goalDays,
-            theme = theme
-        )
+    ): Result<Unit> = runCatching {
+        val chooser = withContext(Dispatchers.IO) {
+            val bitmap = renderProgressBitmap(
+                elapsed = elapsed,
+                levelName = levelName,
+                badgeLabel = badgeLabel,
+                quote = quote,
+                goalDays = goalDays,
+                theme = theme
+            )
 
-        val sharedDir = File(context.cacheDir, "shared").apply { mkdirs() }
-        val file = File(sharedDir, "iron_will_streak.png")
-        try {
-            FileOutputStream(file).use { out ->
-                bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+            val sharedDir = File(context.cacheDir, "shared").apply { mkdirs() }
+            val file = File(sharedDir, "iron_will_streak.png")
+            try {
+                FileOutputStream(file).use { out ->
+                    check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                        "Failed to encode progress image."
+                    }
+                }
+            } finally {
+                bitmap.recycle()
             }
-        } finally {
-            bitmap.recycle()
-        }
 
-        val uri = FileProvider.getUriForFile(
-            context,
-            "${context.packageName}.fileprovider",
-            file
-        )
+            val uri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                file
+            )
 
-        val shareText = buildString {
-            append("Iron Will – No Relapse\n")
-            append("Current Streak: ${elapsed.days} days (${elapsed.hours}h ${elapsed.minutes}m)\n")
-            append("Discipline Level: $levelName • $badgeLabel\n")
-            append("\"$quote\"")
-        }
+            val shareText = buildString {
+                append("Iron Will – No Relapse\n")
+                append("Current Streak: ${elapsed.days} days (${elapsed.hours}h ${elapsed.minutes}m)\n")
+                append("Discipline Level: $levelName • $badgeLabel\n")
+                append("\"$quote\"")
+            }
 
-        val shareIntent = Intent(Intent.ACTION_SEND).apply {
-            type = "image/png"
-            putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_TEXT, shareText)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "image/png"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_TEXT, shareText)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
 
-        val chooser = Intent.createChooser(shareIntent, "Share Your Iron Will Progress").apply {
-            if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            Intent.createChooser(shareIntent, "Share Your Iron Will Progress").apply {
+                if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
         }
-        runCatching { context.startActivity(chooser) }
+        withContext(Dispatchers.Main) {
+            context.startActivity(chooser)
+        }
     }
 
-    fun shareReportImage(
+    suspend fun shareReportImage(
         context: Context,
         payload: ReportSharePayload,
         theme: AppThemePalette
-    ) {
-        val bitmap = renderReportBitmap(payload, theme)
-        val sharedDir = File(context.cacheDir, "shared").apply { mkdirs() }
-        val file = File(sharedDir, "iron_will_report.png")
-        try {
-            FileOutputStream(file).use { out ->
-                bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+    ): Result<Unit> = runCatching {
+        val chooser = withContext(Dispatchers.IO) {
+            val bitmap = renderReportBitmap(payload, theme)
+            val sharedDir = File(context.cacheDir, "shared").apply { mkdirs() }
+            val file = File(sharedDir, "iron_will_report.png")
+            try {
+                FileOutputStream(file).use { out ->
+                    check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                        "Failed to encode report image."
+                    }
+                }
+            } finally {
+                bitmap.recycle()
             }
-        } finally {
-            bitmap.recycle()
-        }
 
-        val uri = FileProvider.getUriForFile(
-            context,
-            "${context.packageName}.fileprovider",
-            file
-        )
+            val uri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                file
+            )
 
-        val shareText = buildString {
-            append("Iron Will – ${payload.periodTitle}\n")
-            append("Current Streak: ${payload.currentStreakText} | Best: ${payload.bestStreakText}\n")
-            append("Today's Discipline Score: ${payload.todayScore}/100 (Avg: ${payload.averageScore}/100)")
-        }
+            val shareText = buildString {
+                append("Iron Will – ${payload.periodTitle}\n")
+                append("Current Streak: ${payload.currentStreakText} | Best: ${payload.bestStreakText}\n")
+                append("Today's Discipline Score: ${payload.todayScore}/100 (Avg: ${payload.averageScore}/100)")
+            }
 
-        val shareIntent = Intent(Intent.ACTION_SEND).apply {
-            type = "image/png"
-            putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_TEXT, shareText)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "image/png"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_TEXT, shareText)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
 
-        val chooser = Intent.createChooser(shareIntent, "Share ${payload.periodTitle}").apply {
-            if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            Intent.createChooser(shareIntent, "Share ${payload.periodTitle}").apply {
+                if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
         }
-        runCatching { context.startActivity(chooser) }
+        withContext(Dispatchers.Main) {
+            context.startActivity(chooser)
+        }
     }
 
     private fun drawMountainBackdrop(canvas: Canvas, width: Int, height: Int, theme: AppThemePalette) {

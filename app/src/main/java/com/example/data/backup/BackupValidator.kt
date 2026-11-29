@@ -202,7 +202,12 @@ object BackupValidator {
             journalLockEnabled = currentSettings.journalLockEnabled,
             journalPinEncrypted = currentSettings.journalPinEncrypted,
             journalBiometricEnabled = currentSettings.journalBiometricEnabled,
-            journalLockTimeoutMinutes = currentSettings.journalLockTimeoutMinutes
+            journalLockTimeoutMinutes = currentSettings.journalLockTimeoutMinutes,
+            pinFailedAttempts = currentSettings.pinFailedAttempts,
+            pinLockoutStage = currentSettings.pinLockoutStage,
+            pinLockoutUntilElapsedMillis = currentSettings.pinLockoutUntilElapsedMillis,
+            pinLockoutSetAtElapsedMillis = currentSettings.pinLockoutSetAtElapsedMillis,
+            pinLockoutBootCount = currentSettings.pinLockoutBootCount
         )
 
         val historyList = parseStreakHistory(root.optArray("streakHistory"))

@@ -30,8 +30,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.AccessTime
 import androidx.compose.material.icons.rounded.CalendarMonth
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Fingerprint
@@ -50,9 +48,12 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -62,8 +63,6 @@ import androidx.compose.material3.TimePicker
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberTimePickerState
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -79,13 +78,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.repository.ExportBackupResult
+import com.example.data.repository.ImportBackupSummary
 import com.example.domain.DisciplineCatalog
 import com.example.notifications.NotificationHelper
 import com.example.security.JournalLockManager
 import com.example.ui.IronWillUiState
+import com.example.ui.PinCheckOutcome
 import com.example.ui.components.GlassCard
 import com.example.ui.components.SetJournalPinDialog
 import com.example.ui.components.VerifyJournalPinDialog
@@ -93,7 +93,6 @@ import com.example.ui.theme.DangerCrimson
 import com.example.ui.theme.LocalAppPalette
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
-import com.example.util.ClipboardHelper
 import java.io.IOException
 import java.time.Instant
 import java.time.LocalDate
@@ -101,6 +100,7 @@ import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.util.Locale
+import kotlin.math.min
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -109,13 +109,7 @@ private enum class PendingSensitiveAction {
     DISABLE_LOCK,
     CHANGE_PIN,
     EXPORT_BACKUP,
-    COPY_BACKUP,
     RESET_ALL
-}
-
-private enum class PartialExportTarget {
-    FILE,
-    CLIPBOARD
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -134,34 +128,37 @@ fun SettingsScreen(
     onSetJournalBiometric: (Boolean) -> Unit,
     onSetJournalLockTimeout: (Int) -> Unit,
     onExportBackup: suspend () -> ExportBackupResult,
+    onPrepareBackupPreview: suspend (String) -> Result<ImportBackupSummary>,
     onImportBackup: (String) -> Unit,
     onResetAllData: () -> Unit,
-    onVerifyPin: suspend (String) -> Boolean,
+    onVerifyPinDetailed: suspend (String) -> PinCheckOutcome,
     onBiometricUnlocked: () -> Unit,
+    onExternalPickerLaunched: () -> Unit = {},
     onShowMessage: (String) -> Unit,
+    resumeTick: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalAppPalette.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val biometricSupported = remember(context) { JournalLockManager.isBiometricAvailable(context) }
+    val biometricSupported = remember(context, resumeTick) { JournalLockManager.isBiometricAvailable(context) }
 
     var showQuoteDialog by rememberSaveable { mutableStateOf(false) }
     var showBadgeDialog by rememberSaveable { mutableStateOf(false) }
     var showStartDatePicker by rememberSaveable { mutableStateOf(false) }
     var pendingSelectedDateMillis by rememberSaveable { mutableStateOf<Long?>(null) }
     var showStartTimePicker by rememberSaveable { mutableStateOf(false) }
+    var pendingStartTimestampConfirm by rememberSaveable { mutableStateOf<Long?>(null) }
     var showReminderTimePicker by rememberSaveable { mutableStateOf(false) }
     var showSetupPinDialog by rememberSaveable { mutableStateOf(false) }
     var showChangePinDialog by rememberSaveable { mutableStateOf(false) }
     var showResetAllDialog by rememberSaveable { mutableStateOf(false) }
-    var showPasteBackupDialog by rememberSaveable { mutableStateOf(false) }
-    var pasteBackupInput by rememberSaveable { mutableStateOf("") }
+    var pendingRestorePreview by remember { mutableStateOf<Pair<String, ImportBackupSummary>?>(null) }
     var showRecoveryGuideDialog by rememberSaveable { mutableStateOf(false) }
     var showPrivacyDialog by rememberSaveable { mutableStateOf(false) }
     var showAboutDialog by rememberSaveable { mutableStateOf(false) }
     var pendingSensitiveAction by rememberSaveable { mutableStateOf<PendingSensitiveAction?>(null) }
-    var pendingPartialExportTarget by rememberSaveable { mutableStateOf<PartialExportTarget?>(null) }
+    var showPartialExportWarning by rememberSaveable { mutableStateOf(false) }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -192,11 +189,11 @@ fun SettingsScreen(
                 }.onSuccess { result ->
                     if (result.unrecoverableJournalCount > 0) {
                         onShowMessage(
-                            "Backup exported (${result.exportedJournalCount} entries saved; ${result.unrecoverableJournalCount} unreadable entries omitted)."
+                            "Backup exported (${result.exportedJournalCount} readable entries saved as plain-text JSON; ${result.unrecoverableJournalCount} unreadable entries omitted). Store this file securely."
                         )
                     } else {
                         onShowMessage(
-                            "Backup exported (${result.exportedJournalCount} journal entries saved). Store this file securely."
+                            "Backup exported (${result.exportedJournalCount} journal entries saved as readable plain-text JSON). Store this file securely."
                         )
                     }
                 }.onFailure { err ->
@@ -231,10 +228,18 @@ fun SettingsScreen(
                         }
                     }
                 }.onSuccess { json ->
-                    if (json.isNotBlank()) {
-                        onImportBackup(json)
-                    } else {
+                    if (json.isBlank()) {
                         onShowMessage("Restore failed (existing data untouched): Selected backup file is empty.")
+                    } else {
+                        onPrepareBackupPreview(json)
+                            .onSuccess { summary ->
+                                pendingRestorePreview = json to summary
+                            }
+                            .onFailure { err ->
+                                onShowMessage(
+                                    "Restore failed (existing data untouched): ${err.localizedMessage ?: "Invalid backup file."}"
+                                )
+                            }
                     }
                 }.onFailure { err ->
                     onShowMessage(
@@ -415,6 +420,7 @@ fun SettingsScreen(
                                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                                         !NotificationHelper.hasNotificationPermission(context)
                                     ) {
+                                        onExternalPickerLaunched()
                                         notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                                     } else {
                                         onSetReminder(
@@ -457,6 +463,7 @@ fun SettingsScreen(
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                                 !NotificationHelper.hasNotificationPermission(context)
                             ) {
+                                onExternalPickerLaunched()
                                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                             } else {
                                 onSendTestNotification()
@@ -649,8 +656,9 @@ fun SettingsScreen(
                             if (uiState.settings.journalLockEnabled && !uiState.isJournalUnlocked) {
                                 pendingSensitiveAction = PendingSensitiveAction.EXPORT_BACKUP
                             } else if (uiState.unrecoverableJournalCount > 0) {
-                                pendingPartialExportTarget = PartialExportTarget.FILE
+                                showPartialExportWarning = true
                             } else {
+                                onExternalPickerLaunched()
                                 exportLauncher.launch("iron_will_backup.json")
                             }
                         },
@@ -660,42 +668,11 @@ fun SettingsScreen(
                         icon = Icons.Rounded.Download,
                         title = "Restore From Backup",
                         subtitle = "Import and validate an Iron Will JSON backup",
-                        onClick = { importLauncher.launch(arrayOf("application/json", "*/*")) },
+                        onClick = {
+                            onExternalPickerLaunched()
+                            importLauncher.launch(arrayOf("application/json", "*/*"))
+                        },
                         testTag = "settings_restore_row"
-                    )
-                    SettingsActionRow(
-                        icon = Icons.Rounded.ContentCopy,
-                        title = "Copy Backup JSON",
-                        subtitle = "Copy portable backup JSON directly to clipboard",
-                        onClick = {
-                            if (uiState.settings.journalLockEnabled && !uiState.isJournalUnlocked) {
-                                pendingSensitiveAction = PendingSensitiveAction.COPY_BACKUP
-                            } else if (uiState.unrecoverableJournalCount > 0) {
-                                pendingPartialExportTarget = PartialExportTarget.CLIPBOARD
-                            } else {
-                                scope.launch {
-                                    runCatching { onExportBackup() }
-                                        .onSuccess { result ->
-                                            ClipboardHelper.copyText(context, "Iron Will Backup", result.json)
-                                            onShowMessage("Backup JSON copied (${result.exportedJournalCount} journal entries).")
-                                        }
-                                        .onFailure { err ->
-                                            onShowMessage("Failed to copy backup: ${err.localizedMessage ?: "Export error"}")
-                                        }
-                                }
-                            }
-                        },
-                        testTag = "settings_copy_backup_row"
-                    )
-                    SettingsActionRow(
-                        icon = Icons.Rounded.ContentPaste,
-                        title = "Paste Backup JSON",
-                        subtitle = "Restore progress by pasting backup text",
-                        onClick = {
-                            pasteBackupInput = ClipboardHelper.pasteText(context).orEmpty()
-                            showPasteBackupDialog = true
-                        },
-                        testTag = "settings_paste_backup_row"
                     )
                     SettingsActionRow(
                         icon = Icons.Rounded.Key,
@@ -800,8 +777,25 @@ fun SettingsScreen(
 
     // STREAK START DATE PICKER
     if (showStartDatePicker) {
+        val todayLocal = remember { LocalDate.now() }
+        val todayUtcEndMillis = remember(todayLocal) {
+            todayLocal.atTime(23, 59, 59, 999_000_000)
+                .atZone(ZoneOffset.UTC)
+                .toInstant()
+                .toEpochMilli()
+        }
         val datePickerState = rememberDatePickerState(
-            initialSelectedDateMillis = uiState.settings.streakStartTimestampMillis
+            initialSelectedDateMillis = min(uiState.settings.streakStartTimestampMillis, todayUtcEndMillis),
+            yearRange = 2000..todayLocal.year,
+            selectableDates = object : SelectableDates {
+                override fun isSelectableDate(utcTimeMillis: Long): Boolean {
+                    return utcTimeMillis <= todayUtcEndMillis
+                }
+
+                override fun isSelectableYear(year: Int): Boolean {
+                    return year <= todayLocal.year
+                }
+            }
         )
         DatePickerDialog(
             onDismissRequest = { showStartDatePicker = false },
@@ -855,8 +849,15 @@ fun SettingsScreen(
                             .atZone(ZoneId.systemDefault())
                             .toInstant()
                             .toEpochMilli()
-                        onUpdateStartDate(epochMillis)
+                        val nowMillis = System.currentTimeMillis()
+                        val clampedMillis = if (epochMillis > nowMillis) {
+                            onShowMessage("Future start time adjusted to the current time.")
+                            nowMillis
+                        } else {
+                            epochMillis
+                        }
                         showStartTimePicker = false
+                        pendingStartTimestampConfirm = clampedMillis
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = palette.primaryAccent)
                 ) {
@@ -865,6 +866,38 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showStartTimePicker = false }) {
+                    Text("Cancel", color = TextSecondary)
+                }
+            }
+        )
+    }
+
+    pendingStartTimestampConfirm?.let { targetMillis ->
+        AlertDialog(
+            onDismissRequest = { pendingStartTimestampConfirm = null },
+            containerColor = palette.surfaceCardElevated,
+            titleContentColor = TextPrimary,
+            textContentColor = TextSecondary,
+            title = { Text("Confirm Start Date Change?") },
+            text = {
+                Text(
+                    "Set streak start to ${DisciplineCatalog.formatDateTime(targetMillis)}?\n\n" +
+                        "Your active streak duration, daily discipline scores, and unlocked milestones will be recalculated."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onUpdateStartDate(targetMillis)
+                        pendingStartTimestampConfirm = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.primaryAccent)
+                ) {
+                    Text("Confirm Change", color = Color.White)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingStartTimestampConfirm = null }) {
                     Text("Cancel", color = TextSecondary)
                 }
             }
@@ -906,47 +939,37 @@ fun SettingsScreen(
         )
     }
 
-    // PASTE BACKUP DIALOG
-    if (showPasteBackupDialog) {
+    // CONFIRM RESTORE BACKUP DIALOG
+    pendingRestorePreview?.let { (json, summary) ->
         AlertDialog(
-            onDismissRequest = { showPasteBackupDialog = false },
+            onDismissRequest = { pendingRestorePreview = null },
             containerColor = palette.surfaceCardElevated,
             titleContentColor = TextPrimary,
             textContentColor = TextSecondary,
-            title = { Text("Paste Backup JSON") },
+            title = { Text("Restore Backup?") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Paste your previously copied Iron Will JSON backup below to restore your streak, journal, and goals.",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    OutlinedTextField(
-                        value = pasteBackupInput,
-                        onValueChange = { pasteBackupInput = it },
-                        label = { Text("Backup JSON") },
-                        minLines = 4,
-                        maxLines = 8,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
+                Text(
+                    "Backup verified and ready to restore:\n\n" +
+                        "• Streak records: ${summary.streakCount}\n" +
+                        "• Journal entries: ${summary.journalCount}\n" +
+                        "• Goals: ${summary.goalCount}\n" +
+                        "• Daily scores: ${summary.dailyScoreCount}\n\n" +
+                        "Restoring replaces your current streak history, journal entries, goals, scores, and preferences. Your local journal PIN and biometric settings remain preserved."
+                )
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        if (pasteBackupInput.isNotBlank()) {
-                            onImportBackup(pasteBackupInput)
-                            showPasteBackupDialog = false
-                        } else {
-                            onShowMessage("Paste valid backup JSON first.")
-                        }
+                        pendingRestorePreview = null
+                        onImportBackup(json)
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = palette.primaryAccent)
                 ) {
-                    Text("Restore", color = Color.White)
+                    Text("Restore Backup", color = Color.White)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showPasteBackupDialog = false }) {
+                TextButton(onClick = { pendingRestorePreview = null }) {
                     Text("Cancel", color = TextSecondary)
                 }
             }
@@ -1076,7 +1099,7 @@ fun SettingsScreen(
                 "Verify Identity" to "Enter your current PIN to disable Private Journal Lock."
             PendingSensitiveAction.CHANGE_PIN ->
                 "Verify Identity" to "Enter your current PIN before choosing a new PIN."
-            PendingSensitiveAction.EXPORT_BACKUP, PendingSensitiveAction.COPY_BACKUP ->
+            PendingSensitiveAction.EXPORT_BACKUP ->
                 "Unlock Protected Backup" to "Your private journal is locked. Verify your PIN to export journal entries."
             PendingSensitiveAction.RESET_ALL ->
                 "Verify Identity" to "Verify your PIN before erasing protected app data."
@@ -1086,7 +1109,7 @@ fun SettingsScreen(
             message = dialogMessage,
             biometricEnabled = uiState.settings.journalBiometricEnabled,
             pinLockoutRemainingSeconds = uiState.pinLockoutRemainingSeconds,
-            onVerifyPin = onVerifyPin,
+            onVerifyPinDetailed = onVerifyPinDetailed,
             onBiometricVerified = onBiometricUnlocked,
             onVerified = {
                 pendingSensitiveAction = null
@@ -1095,37 +1118,23 @@ fun SettingsScreen(
                     PendingSensitiveAction.CHANGE_PIN -> showChangePinDialog = true
                     PendingSensitiveAction.EXPORT_BACKUP -> {
                         if (uiState.unrecoverableJournalCount > 0) {
-                            pendingPartialExportTarget = PartialExportTarget.FILE
+                            showPartialExportWarning = true
                         } else {
+                            onExternalPickerLaunched()
                             exportLauncher.launch("iron_will_backup.json")
-                        }
-                    }
-                    PendingSensitiveAction.COPY_BACKUP -> {
-                        if (uiState.unrecoverableJournalCount > 0) {
-                            pendingPartialExportTarget = PartialExportTarget.CLIPBOARD
-                        } else {
-                            scope.launch {
-                                runCatching { onExportBackup() }
-                                    .onSuccess { result ->
-                                        ClipboardHelper.copyText(context, "Iron Will Backup", result.json)
-                                        onShowMessage("Backup JSON copied (${result.exportedJournalCount} journal entries).")
-                                    }
-                                    .onFailure { err ->
-                                        onShowMessage("Failed to copy backup: ${err.localizedMessage ?: "Export error"}")
-                                    }
-                            }
                         }
                     }
                     PendingSensitiveAction.RESET_ALL -> showResetAllDialog = true
                 }
             },
-            onDismiss = { pendingSensitiveAction = null }
+            onDismiss = { pendingSensitiveAction = null },
+            resumeTick = resumeTick
         )
     }
 
-    pendingPartialExportTarget?.let { target ->
+    if (showPartialExportWarning) {
         AlertDialog(
-            onDismissRequest = { pendingPartialExportTarget = null },
+            onDismissRequest = { showPartialExportWarning = false },
             containerColor = palette.surfaceCardElevated,
             titleContentColor = TextPrimary,
             textContentColor = TextSecondary,
@@ -1139,24 +1148,9 @@ fun SettingsScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        pendingPartialExportTarget = null
-                        when (target) {
-                            PartialExportTarget.FILE -> exportLauncher.launch("iron_will_backup.json")
-                            PartialExportTarget.CLIPBOARD -> {
-                                scope.launch {
-                                    runCatching { onExportBackup() }
-                                        .onSuccess { result ->
-                                            ClipboardHelper.copyText(context, "Iron Will Backup", result.json)
-                                            onShowMessage(
-                                                "Copied JSON (${result.exportedJournalCount} entries; ${result.unrecoverableJournalCount} unreadable entries omitted)."
-                                            )
-                                        }
-                                        .onFailure { err ->
-                                            onShowMessage("Failed to copy backup: ${err.localizedMessage ?: "Export error"}")
-                                        }
-                                }
-                            }
-                        }
+                        showPartialExportWarning = false
+                        onExternalPickerLaunched()
+                        exportLauncher.launch("iron_will_backup.json")
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = palette.primaryAccent)
                 ) {
@@ -1164,7 +1158,7 @@ fun SettingsScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { pendingPartialExportTarget = null }) {
+                TextButton(onClick = { showPartialExportWarning = false }) {
                     Text("Cancel", color = TextSecondary)
                 }
             }

@@ -33,7 +33,12 @@ data class UserSettings(
     val journalLockEnabled: Boolean = false,
     val journalPinEncrypted: String = "",
     val journalBiometricEnabled: Boolean = true,
-    val journalLockTimeoutMinutes: Int = 0
+    val journalLockTimeoutMinutes: Int = 0,
+    val pinFailedAttempts: Int = 0,
+    val pinLockoutStage: Int = 0,
+    val pinLockoutUntilElapsedMillis: Long = 0L,
+    val pinLockoutSetAtElapsedMillis: Long = 0L,
+    val pinLockoutBootCount: Int = -1
 )
 
 interface SettingsStore {
@@ -54,6 +59,14 @@ interface SettingsStore {
     suspend fun setJournalLock(enabled: Boolean, encryptedPinPayload: String? = null)
     suspend fun setJournalBiometricEnabled(enabled: Boolean)
     suspend fun setJournalLockTimeoutMinutes(minutes: Int)
+    suspend fun setPinLockoutState(
+        failedAttempts: Int,
+        lockoutStage: Int,
+        lockoutUntilElapsedMillis: Long,
+        lockoutSetAtElapsedMillis: Long,
+        lockoutBootCount: Int
+    )
+    suspend fun clearPinLockoutState()
     suspend fun restoreSettings(settings: UserSettings)
     suspend fun resetAll(nowMillis: Long = System.currentTimeMillis())
 }
@@ -79,6 +92,11 @@ class UserPreferencesRepository(private val context: Context) : SettingsStore {
         val JOURNAL_PIN_ENCRYPTED = stringPreferencesKey("journal_pin_encrypted")
         val JOURNAL_BIOMETRIC_ENABLED = booleanPreferencesKey("journal_biometric_enabled")
         val JOURNAL_LOCK_TIMEOUT_MIN = intPreferencesKey("journal_lock_timeout_min")
+        val PIN_FAILED_ATTEMPTS = intPreferencesKey("pin_failed_attempts")
+        val PIN_LOCKOUT_STAGE = intPreferencesKey("pin_lockout_stage")
+        val PIN_LOCKOUT_UNTIL_ELAPSED_MILLIS = longPreferencesKey("pin_lockout_until_elapsed_millis")
+        val PIN_LOCKOUT_SET_AT_ELAPSED_MILLIS = longPreferencesKey("pin_lockout_set_at_elapsed_millis")
+        val PIN_LOCKOUT_BOOT_COUNT = intPreferencesKey("pin_lockout_boot_count")
     }
 
     override val userSettings: Flow<UserSettings> = context.dataStore.data.map { prefs ->
@@ -106,7 +124,12 @@ class UserPreferencesRepository(private val context: Context) : SettingsStore {
             journalLockEnabled = prefs[Keys.JOURNAL_LOCK_ENABLED] ?: false,
             journalPinEncrypted = prefs[Keys.JOURNAL_PIN_ENCRYPTED] ?: "",
             journalBiometricEnabled = prefs[Keys.JOURNAL_BIOMETRIC_ENABLED] ?: true,
-            journalLockTimeoutMinutes = prefs[Keys.JOURNAL_LOCK_TIMEOUT_MIN] ?: 0
+            journalLockTimeoutMinutes = prefs[Keys.JOURNAL_LOCK_TIMEOUT_MIN] ?: 0,
+            pinFailedAttempts = prefs[Keys.PIN_FAILED_ATTEMPTS] ?: 0,
+            pinLockoutStage = prefs[Keys.PIN_LOCKOUT_STAGE] ?: 0,
+            pinLockoutUntilElapsedMillis = prefs[Keys.PIN_LOCKOUT_UNTIL_ELAPSED_MILLIS] ?: 0L,
+            pinLockoutSetAtElapsedMillis = prefs[Keys.PIN_LOCKOUT_SET_AT_ELAPSED_MILLIS] ?: 0L,
+            pinLockoutBootCount = prefs[Keys.PIN_LOCKOUT_BOOT_COUNT] ?: -1
         )
     }
 
@@ -213,6 +236,13 @@ class UserPreferencesRepository(private val context: Context) : SettingsStore {
             if (encryptedPinPayload != null) {
                 prefs[Keys.JOURNAL_PIN_ENCRYPTED] = encryptedPinPayload
             }
+            if (!enabled) {
+                prefs[Keys.PIN_FAILED_ATTEMPTS] = 0
+                prefs[Keys.PIN_LOCKOUT_STAGE] = 0
+                prefs[Keys.PIN_LOCKOUT_UNTIL_ELAPSED_MILLIS] = 0L
+                prefs[Keys.PIN_LOCKOUT_SET_AT_ELAPSED_MILLIS] = 0L
+                prefs[Keys.PIN_LOCKOUT_BOOT_COUNT] = -1
+            }
         }
     }
 
@@ -222,6 +252,32 @@ class UserPreferencesRepository(private val context: Context) : SettingsStore {
 
     override suspend fun setJournalLockTimeoutMinutes(minutes: Int) {
         context.dataStore.edit { it[Keys.JOURNAL_LOCK_TIMEOUT_MIN] = minutes.coerceAtLeast(0) }
+    }
+
+    override suspend fun setPinLockoutState(
+        failedAttempts: Int,
+        lockoutStage: Int,
+        lockoutUntilElapsedMillis: Long,
+        lockoutSetAtElapsedMillis: Long,
+        lockoutBootCount: Int
+    ) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.PIN_FAILED_ATTEMPTS] = failedAttempts.coerceAtLeast(0)
+            prefs[Keys.PIN_LOCKOUT_STAGE] = lockoutStage.coerceAtLeast(0)
+            prefs[Keys.PIN_LOCKOUT_UNTIL_ELAPSED_MILLIS] = lockoutUntilElapsedMillis.coerceAtLeast(0L)
+            prefs[Keys.PIN_LOCKOUT_SET_AT_ELAPSED_MILLIS] = lockoutSetAtElapsedMillis.coerceAtLeast(0L)
+            prefs[Keys.PIN_LOCKOUT_BOOT_COUNT] = lockoutBootCount
+        }
+    }
+
+    override suspend fun clearPinLockoutState() {
+        setPinLockoutState(
+            failedAttempts = 0,
+            lockoutStage = 0,
+            lockoutUntilElapsedMillis = 0L,
+            lockoutSetAtElapsedMillis = 0L,
+            lockoutBootCount = -1
+        )
     }
 
     override suspend fun restoreSettings(settings: UserSettings) {

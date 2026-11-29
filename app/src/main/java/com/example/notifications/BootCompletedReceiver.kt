@@ -7,6 +7,7 @@ import com.example.data.preferences.UserPreferencesRepository
 import com.example.widget.IronWillWidgetProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 class BootCompletedReceiver : BroadcastReceiver() {
@@ -17,20 +18,22 @@ class BootCompletedReceiver : BroadcastReceiver() {
         }
         val appContext = context.applicationContext
         val pendingResult = goAsync()
-        CoroutineScope(Dispatchers.IO).launch {
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
-                NotificationHelper.createChannels(appContext)
-                val prefs = UserPreferencesRepository(appContext)
-                val settings = prefs.getSnapshot()
-                if (settings.reminderEnabled) {
-                    NotificationHelper.scheduleDailyReminder(
-                        context = appContext,
-                        enabled = true,
-                        hour = settings.reminderHour,
-                        minute = settings.reminderMinute
-                    )
+                runCatching {
+                    NotificationHelper.createChannels(appContext)
+                    val prefs = UserPreferencesRepository(appContext)
+                    val settings = prefs.getSnapshot()
+                    if (settings.reminderEnabled) {
+                        NotificationHelper.scheduleDailyReminder(
+                            context = appContext,
+                            enabled = true,
+                            hour = settings.reminderHour,
+                            minute = settings.reminderMinute
+                        )
+                    }
+                    IronWillWidgetProvider.updateAllWidgetsNow(appContext)
                 }
-                IronWillWidgetProvider.updateAllWidgetsNow(appContext)
             } finally {
                 pendingResult?.finish()
             }

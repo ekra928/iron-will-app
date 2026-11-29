@@ -27,24 +27,44 @@ object AndroidPinKeyProvider : KeyStoreKeyProvider {
     private const val KEY_ALIAS = "iron_will_journal_pin_key"
     private const val KEY_LENGTH_BITS = 256
 
-    override fun getOrCreateKey(): SecretKey {
-        val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
-        val existing = keyStore.getKey(KEY_ALIAS, null) as? SecretKey
-        if (existing != null) return existing
+    @Volatile
+    private var cachedKey: SecretKey? = null
+    private val keyLock = Any()
 
-        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
-        val spec = KeyGenParameterSpec.Builder(
-            KEY_ALIAS,
-            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
-        )
-            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-            .setKeySize(KEY_LENGTH_BITS)
-            .setRandomizedEncryptionRequired(true)
-            .build()
-        generator.init(spec)
-        return generator.generateKey()
+    override fun getOrCreateKey(): SecretKey {
+        cachedKey?.let { return it }
+        return synchronized(keyLock) {
+            cachedKey?.let { return it }
+            val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+            val existing = keyStore.getKey(KEY_ALIAS, null) as? SecretKey
+            val resolved = existing ?: run {
+                val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
+                val spec = KeyGenParameterSpec.Builder(
+                    KEY_ALIAS,
+                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+                )
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setKeySize(KEY_LENGTH_BITS)
+                    .setRandomizedEncryptionRequired(true)
+                    .build()
+                generator.init(spec)
+                generator.generateKey()
+            }
+            cachedKey = resolved
+            resolved
+        }
     }
+
+    fun invalidateCache() {
+        cachedKey = null
+    }
+}
+
+sealed interface PinVerificationResult {
+    data object Valid : PinVerificationResult
+    data object InvalidPin : PinVerificationResult
+    data object KeystoreUnavailable : PinVerificationResult
 }
 
 object JournalLockManager {
@@ -156,29 +176,92 @@ object JournalLockManager {
         }
     }
 
+    fun isValidPinFormat(pin: String): Boolean {
+        return (pin.length == 4 || pin.length == 6) && pin.all { it.isDigit() }
+    }
+
     /**
      * Derives a salted PBKDF2 hash of the PIN and encrypts (salt + hash) using an
      * Android Keystore AES-256-GCM key. Never stores the PIN in plain text.
      */
+    fun createEncryptedPinPayloadResult(
+        pin: String,
+        keyProvider: KeyStoreKeyProvider = AndroidPinKeyProvider
+    ): Result<String> {
+        return runCatching {
+            require(isValidPinFormat(pin)) { "PIN must be 4 or 6 digits." }
+            val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
+            val hash = pbkdf2(pin, salt)
+            val combined = ByteArray(salt.size + hash.size)
+            System.arraycopy(salt, 0, combined, 0, salt.size)
+            System.arraycopy(hash, 0, combined, salt.size, hash.size)
+
+            val cipher = Cipher.getInstance(AES_MODE)
+            cipher.init(Cipher.ENCRYPT_MODE, keyProvider.getOrCreateKey())
+            val iv = cipher.iv
+            val ciphertext = cipher.doFinal(combined)
+
+            val ivB64 = Base64.getEncoder().encodeToString(iv)
+            val cipherB64 = Base64.getEncoder().encodeToString(ciphertext)
+            "$ivB64:$cipherB64"
+        }.onFailure {
+            if (keyProvider === AndroidPinKeyProvider) {
+                AndroidPinKeyProvider.invalidateCache()
+            }
+        }
+    }
+
     fun createEncryptedPinPayload(
         pin: String,
         keyProvider: KeyStoreKeyProvider = AndroidPinKeyProvider
     ): String {
-        require(pin.length == 4 && pin.all { it.isDigit() }) { "PIN must be exactly 4 digits." }
-        val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
-        val hash = pbkdf2(pin, salt)
-        val combined = ByteArray(salt.size + hash.size)
-        System.arraycopy(salt, 0, combined, 0, salt.size)
-        System.arraycopy(hash, 0, combined, salt.size, hash.size)
+        return createEncryptedPinPayloadResult(pin, keyProvider).getOrThrow()
+    }
 
-        val cipher = Cipher.getInstance(AES_MODE)
-        cipher.init(Cipher.ENCRYPT_MODE, keyProvider.getOrCreateKey())
-        val iv = cipher.iv
-        val ciphertext = cipher.doFinal(combined)
+    fun verifyPinDetailed(
+        pin: String,
+        encryptedPayload: String,
+        keyProvider: KeyStoreKeyProvider = AndroidPinKeyProvider
+    ): PinVerificationResult {
+        if (!isValidPinFormat(pin)) return PinVerificationResult.InvalidPin
+        if (encryptedPayload.isBlank() || !encryptedPayload.contains(":")) {
+            return PinVerificationResult.KeystoreUnavailable
+        }
+        return runCatching {
+            val parts = encryptedPayload.split(":", limit = 2)
+            val iv = Base64.getDecoder().decode(parts[0])
+            val ciphertext = Base64.getDecoder().decode(parts[1])
+            if (iv.size != 12 || ciphertext.size <= 16) {
+                return@runCatching PinVerificationResult.KeystoreUnavailable
+            }
 
-        val ivB64 = Base64.getEncoder().encodeToString(iv)
-        val cipherB64 = Base64.getEncoder().encodeToString(ciphertext)
-        return "$ivB64:$cipherB64"
+            val combined = try {
+                val cipher = Cipher.getInstance(AES_MODE)
+                cipher.init(
+                    Cipher.DECRYPT_MODE,
+                    keyProvider.getOrCreateKey(),
+                    GCMParameterSpec(GCM_TAG_BITS, iv)
+                )
+                cipher.doFinal(ciphertext)
+            } catch (_: Throwable) {
+                if (keyProvider === AndroidPinKeyProvider) {
+                    AndroidPinKeyProvider.invalidateCache()
+                }
+                return@runCatching PinVerificationResult.KeystoreUnavailable
+            }
+            if (combined.size <= 16) return@runCatching PinVerificationResult.KeystoreUnavailable
+
+            val salt = combined.copyOfRange(0, 16)
+            val expectedHash = combined.copyOfRange(16, combined.size)
+            val actualHash = pbkdf2(pin, salt)
+            if (MessageDigest.isEqual(expectedHash, actualHash)) {
+                PinVerificationResult.Valid
+            } else {
+                PinVerificationResult.InvalidPin
+            }
+        }.getOrElse {
+            PinVerificationResult.KeystoreUnavailable
+        }
     }
 
     fun verifyPin(
@@ -186,28 +269,7 @@ object JournalLockManager {
         encryptedPayload: String,
         keyProvider: KeyStoreKeyProvider = AndroidPinKeyProvider
     ): Boolean {
-        if (pin.length != 4 || !pin.all { it.isDigit() }) return false
-        if (encryptedPayload.isBlank() || !encryptedPayload.contains(":")) return false
-        return runCatching {
-            val parts = encryptedPayload.split(":", limit = 2)
-            val iv = Base64.getDecoder().decode(parts[0])
-            val ciphertext = Base64.getDecoder().decode(parts[1])
-            if (iv.size != 12 || ciphertext.size <= 16) return false
-
-            val cipher = Cipher.getInstance(AES_MODE)
-            cipher.init(
-                Cipher.DECRYPT_MODE,
-                keyProvider.getOrCreateKey(),
-                GCMParameterSpec(GCM_TAG_BITS, iv)
-            )
-            val combined = cipher.doFinal(ciphertext)
-            if (combined.size <= 16) return false
-
-            val salt = combined.copyOfRange(0, 16)
-            val expectedHash = combined.copyOfRange(16, combined.size)
-            val actualHash = pbkdf2(pin, salt)
-            MessageDigest.isEqual(expectedHash, actualHash)
-        }.getOrDefault(false)
+        return verifyPinDetailed(pin, encryptedPayload, keyProvider) == PinVerificationResult.Valid
     }
 
     private fun pbkdf2(pin: String, salt: ByteArray): ByteArray {

@@ -1,6 +1,9 @@
 package com.example.ui
 
 import android.app.Application
+import android.content.Context
+import android.os.SystemClock
+import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -11,7 +14,10 @@ import com.example.data.local.JournalEntryEntity
 import com.example.data.local.StreakRecordEntity
 import com.example.data.preferences.UserSettings
 import com.example.data.repository.ExportBackupResult
+import com.example.data.repository.ImportBackupSummary
 import com.example.data.repository.IronWillRepository
+import com.example.data.repository.JournalProjection
+import com.example.data.repository.JournalUpdateOutcome
 import com.example.domain.AchievementDef
 import com.example.domain.AppThemePalette
 import com.example.domain.DailyScoreBreakdown
@@ -20,7 +26,10 @@ import com.example.domain.DisciplineCatalog
 import com.example.domain.DisciplineLevel
 import com.example.domain.ElapsedStreakTime
 import com.example.notifications.NotificationHelper
+import com.example.security.AndroidPinKeyProvider
 import com.example.security.JournalLockManager
+import com.example.security.KeyStoreKeyProvider
+import com.example.security.PinVerificationResult
 import com.example.widget.IronWillWidgetProvider
 import java.time.LocalDate
 import java.util.Locale
@@ -38,6 +47,13 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+sealed interface PinCheckOutcome {
+    data object Unlocked : PinCheckOutcome
+    data class WrongPin(val attemptsRemaining: Int, val lockedOutSeconds: Int) : PinCheckOutcome
+    data class LockedOut(val remainingSeconds: Int) : PinCheckOutcome
+    data object KeystoreUnavailable : PinCheckOutcome
+}
 
 data class IronWillUiState(
     val isReady: Boolean = false,
@@ -97,7 +113,10 @@ data class IronWillUiState(
 
 class IronWillViewModel(
     application: Application,
-    private val repository: IronWillRepository
+    private val repository: IronWillRepository,
+    private val elapsedRealtimeProvider: () -> Long = { SystemClock.elapsedRealtime() },
+    private val bootCountProvider: () -> Int = { readBootCount(application) },
+    private val pinKeyProvider: KeyStoreKeyProvider = AndroidPinKeyProvider
 ) : AndroidViewModel(application) {
 
     private val tickerFlow = flow {
@@ -111,39 +130,35 @@ class IronWillViewModel(
     private val isAppForegroundFlow = MutableStateFlow(true)
     private val lastJournalUnlockMillisFlow = MutableStateFlow(0L)
     private val lastJournalActivityMillisFlow = MutableStateFlow(0L)
-    private val backgroundedAtMillisFlow = MutableStateFlow(0L)
-    private val failedPinAttemptsFlow = MutableStateFlow(0)
-    private val pinLockoutUntilMillisFlow = MutableStateFlow(0L)
+    private val backgroundedAtElapsedMillisFlow = MutableStateFlow(0L)
+    @Volatile
+    private var suppressNextBackgroundLock = false
 
     private val securitySessionFlow = combine(
         lastJournalUnlockMillisFlow,
-        lastJournalActivityMillisFlow,
-        failedPinAttemptsFlow,
-        pinLockoutUntilMillisFlow
-    ) { unlockMillis, activityMillis, failedAttempts, lockoutUntil ->
+        lastJournalActivityMillisFlow
+    ) { unlockMillis, activityMillis ->
         SecuritySessionState(
             lastUnlockMillis = unlockMillis,
-            lastActivityMillis = activityMillis,
-            failedPinAttempts = failedAttempts,
-            lockoutUntilMillis = lockoutUntil
+            lastActivityMillis = activityMillis
         )
     }
 
-    private val primaryDataFlow = combine(
+    private val baseDataFlow = combine(
         repository.userSettings,
         repository.streakHistory,
-        repository.journalEntries,
+        repository.journalProjection,
         repository.goals,
         repository.dailyScores
-    ) { settings, history, journal, goals, scores ->
-        BaseDataBundle(settings, history, journal, 0, goals, scores)
-    }
-
-    private val baseDataFlow = combine(
-        primaryDataFlow,
-        repository.unrecoverableJournalCount
-    ) { bundle, unrecoverableCount ->
-        bundle.copy(unrecoverableJournalCount = unrecoverableCount)
+    ) { settings, history, journalProjection, goals, scores ->
+        BaseDataBundle(
+            settings = settings,
+            history = history,
+            journal = journalProjection.entries,
+            unrecoverableJournalCount = journalProjection.unrecoverableCount,
+            goals = goals,
+            scores = scores
+        )
     }
 
     val uiState: StateFlow<IronWillUiState> = combine(
@@ -173,17 +188,7 @@ class IronWillViewModel(
         )
 
         val lockActive = data.settings.journalLockEnabled && data.settings.journalPinEncrypted.isNotBlank()
-        val timeoutMillis = data.settings.journalLockTimeoutMinutes * 60_000L
-        val lastActiveOrUnlock = maxOf(session.lastUnlockMillis, session.lastActivityMillis)
-        val unlocked = if (!lockActive) {
-            true
-        } else if (session.lastUnlockMillis <= 0L) {
-            false
-        } else if (timeoutMillis == 0L) {
-            true // Locked explicitly on background via onAppBackgrounded()
-        } else {
-            (nowMillis - lastActiveOrUnlock) <= timeoutMillis
-        }
+        val unlocked = !lockActive || session.lastUnlockMillis > 0L
 
         val exposedJournalEntries = if (lockActive && !unlocked) {
             data.journal.map { entry ->
@@ -196,11 +201,7 @@ class IronWillViewModel(
             data.journal
         }
 
-        val lockoutRemainingSeconds = if (session.lockoutUntilMillis > nowMillis) {
-            ((session.lockoutUntilMillis - nowMillis + 999L) / 1000L).toInt()
-        } else {
-            0
-        }
+        val lockoutRemainingSeconds = computeLockoutRemainingSeconds(data.settings)
 
         IronWillUiState(
             isReady = data.settings.streakStartTimestampMillis > 0L,
@@ -228,17 +229,19 @@ class IronWillViewModel(
 
     init {
         viewModelScope.launch {
-            repository.initializeDefaults()
-            val settings = repository.userSettings.first()
-            if (settings.reminderEnabled) {
-                NotificationHelper.scheduleDailyReminder(
-                    getApplication(),
-                    true,
-                    settings.reminderHour,
-                    settings.reminderMinute
-                )
+            runCatching {
+                repository.initializeDefaults()
+                val settings = repository.userSettings.first()
+                if (settings.reminderEnabled) {
+                    NotificationHelper.scheduleDailyReminder(
+                        getApplication(),
+                        true,
+                        settings.reminderHour,
+                        settings.reminderMinute
+                    )
+                }
+                IronWillWidgetProvider.updateAllWidgets(getApplication())
             }
-            IronWillWidgetProvider.updateAllWidgets(getApplication())
         }
         observeMilestonesAndAchievements()
     }
@@ -254,61 +257,63 @@ class IronWillViewModel(
                 .collect { state ->
                 if (!state.isReady) return@collect
 
-                // Persist today's deduplicated daily score whenever its breakdown changes
-                val scoreKey = "${state.todayScore.dateIso}:${state.todayScore.totalScore}:${state.todayScore.streakPoints}:${state.todayScore.journalPoints}:${state.todayScore.goalPoints}"
-                if (scoreKey != lastPersistedScoreKey) {
-                    lastPersistedScoreKey = scoreKey
-                    repository.upsertDailyScore(DailyScoreCalculator.toEntity(state.todayScore))
-                }
-
-                // Persist best streak milestone if beaten
-                if (state.elapsed.totalMillis > state.settings.bestStreakMillis + 60_000L) {
-                    repository.updateBestStreakIfNeeded(state.elapsed.totalMillis)
-                }
-
-                // Check newly unlocked achievements
-                val alreadyStored = state.settings.unlockedAchievementIds
-                val newlyUnlocked = mutableListOf<AchievementDef>()
-                val bestHours = maxOf(
-                    state.elapsed.totalHours,
-                    state.settings.bestStreakMillis / (1000L * 60L * 60L)
-                )
-
-                DisciplineCatalog.achievements.forEach { ach ->
-                    val met = if (ach.requiredJournalCount > 0) {
-                        state.journalEntries.size >= ach.requiredJournalCount
-                    } else {
-                        bestHours >= ach.requiredHours
+                runCatching {
+                    // Persist today's deduplicated daily score whenever its breakdown changes
+                    val scoreKey = "${state.todayScore.dateIso}:${state.todayScore.totalScore}:${state.todayScore.streakPoints}:${state.todayScore.journalPoints}:${state.todayScore.goalPoints}"
+                    if (scoreKey != lastPersistedScoreKey) {
+                        lastPersistedScoreKey = scoreKey
+                        repository.upsertDailyScore(DailyScoreCalculator.toEntity(state.todayScore))
                     }
-                    if (met && ach.id !in alreadyStored) {
-                        newlyUnlocked.add(ach)
-                    }
-                }
 
-                if (newlyUnlocked.isNotEmpty()) {
-                    repository.markAchievementsUnlocked(newlyUnlocked.map { it.id }.toSet())
-                    val first = newlyUnlocked.first()
-                    NotificationHelper.showMilestoneNotification(
-                        context = getApplication(),
-                        title = "Achievement Unlocked: ${first.title}",
-                        body = first.description,
-                        notificationId = 5000 + (first.id.hashCode() and 0x7FFF)
+                    // Persist best streak milestone if beaten
+                    if (state.elapsed.totalMillis > state.settings.bestStreakMillis + 60_000L) {
+                        repository.updateBestStreakIfNeeded(state.elapsed.totalMillis)
+                    }
+
+                    // Check newly unlocked achievements
+                    val alreadyStored = state.settings.unlockedAchievementIds
+                    val newlyUnlocked = mutableListOf<AchievementDef>()
+                    val bestHours = maxOf(
+                        state.elapsed.totalHours,
+                        state.settings.bestStreakMillis / (1000L * 60L * 60L)
                     )
-                }
 
-                // Check goal completion notification
-                val goalDays = state.settings.activeGoalDays
-                if (goalDays > 0 && state.elapsed.days >= goalDays && state.settings.goalNotifiedDays < goalDays) {
-                    repository.markGoalNotified(goalDays)
-                    state.goals.firstOrNull { it.targetDays == goalDays && !it.isCompleted }?.let { goal ->
-                        repository.markGoalCompleted(goal)
+                    DisciplineCatalog.achievements.forEach { ach ->
+                        val met = if (ach.requiredJournalCount > 0) {
+                            state.journalEntries.size >= ach.requiredJournalCount
+                        } else {
+                            bestHours >= ach.requiredHours
+                        }
+                        if (met && ach.id !in alreadyStored) {
+                            newlyUnlocked.add(ach)
+                        }
                     }
-                    NotificationHelper.showMilestoneNotification(
-                        context = getApplication(),
-                        title = "$goalDays-Day Goal Conquered!",
-                        body = "You reached your milestone: ${state.settings.personalMilestoneTitle}. Keep climbing!",
-                        notificationId = 6000 + goalDays
-                    )
+
+                    if (newlyUnlocked.isNotEmpty()) {
+                        repository.markAchievementsUnlocked(newlyUnlocked.map { it.id }.toSet())
+                        val first = newlyUnlocked.first()
+                        NotificationHelper.showMilestoneNotification(
+                            context = getApplication(),
+                            title = "Achievement Unlocked: ${first.title}",
+                            body = first.description,
+                            notificationId = 5000 + (first.id.hashCode() and 0x7FFF)
+                        )
+                    }
+
+                    // Check goal completion notification
+                    val goalDays = state.settings.activeGoalDays
+                    if (goalDays > 0 && state.elapsed.days >= goalDays && state.settings.goalNotifiedDays < goalDays) {
+                        repository.markGoalNotified(goalDays)
+                        state.goals.firstOrNull { it.targetDays == goalDays && !it.isCompleted }?.let { goal ->
+                            repository.markGoalCompleted(goal)
+                        }
+                        NotificationHelper.showMilestoneNotification(
+                            context = getApplication(),
+                            title = "$goalDays-Day Goal Conquered!",
+                            body = "You reached your milestone: ${state.settings.personalMilestoneTitle}. Keep climbing!",
+                            notificationId = 6000 + goalDays
+                        )
+                    }
                 }
             }
         }
@@ -386,19 +391,24 @@ class IronWillViewModel(
         touchJournalSession()
         viewModelScope.launch {
             val currentDays = uiState.value.elapsed.days.toInt()
-            repository.addJournalEntry(title, content, category, mood, currentDays)
-            snackbarMessageFlow.value = "Story entry saved."
+            val result = repository.addJournalEntry(title, content, category, mood, currentDays)
+            snackbarMessageFlow.value = result.fold(
+                onSuccess = { "Story entry saved." },
+                onFailure = { "Unable to encrypt journal entry using Android Keystore." }
+            )
         }
     }
 
     fun updateJournalEntry(entry: JournalEntryEntity) {
         touchJournalSession()
         viewModelScope.launch {
-            val updated = repository.updateJournalEntry(entry)
-            snackbarMessageFlow.value = if (updated) {
-                "Story entry updated."
-            } else {
-                "Cannot overwrite encrypted entry while its Keystore key is unavailable."
+            when (repository.updateJournalEntryDetailed(entry)) {
+                JournalUpdateOutcome.Success ->
+                    snackbarMessageFlow.value = "Story entry updated."
+                JournalUpdateOutcome.UnrecoverableProtected ->
+                    snackbarMessageFlow.value = "Cannot overwrite encrypted entry while its Keystore key is unavailable."
+                is JournalUpdateOutcome.EncryptionFailed ->
+                    snackbarMessageFlow.value = "Unable to encrypt updated entry using Android Keystore."
             }
         }
     }
@@ -438,38 +448,61 @@ class IronWillViewModel(
     // JOURNAL LOCK CONTROLS
     fun enableJournalLockWithPin(pin: String) {
         viewModelScope.launch {
-            val payload = withContext(Dispatchers.Default) {
-                JournalLockManager.createEncryptedPinPayload(pin)
+            val payloadResult = withContext(Dispatchers.Default) {
+                JournalLockManager.createEncryptedPinPayloadResult(pin, pinKeyProvider)
             }
-            repository.setJournalLock(enabled = true, encryptedPinPayload = payload)
-            val now = System.currentTimeMillis()
-            lastJournalUnlockMillisFlow.value = now
-            lastJournalActivityMillisFlow.value = now
-            failedPinAttemptsFlow.value = 0
-            pinLockoutUntilMillisFlow.value = 0L
-            snackbarMessageFlow.value = "Private Journal Lock enabled."
+            payloadResult.fold(
+                onSuccess = { payload ->
+                    repository.setJournalLock(enabled = true, encryptedPinPayload = payload)
+                    repository.clearPinLockoutState()
+                    val now = System.currentTimeMillis()
+                    lastJournalUnlockMillisFlow.value = now
+                    lastJournalActivityMillisFlow.value = now
+                    snackbarMessageFlow.value = "Private Journal Lock enabled."
+                },
+                onFailure = {
+                    snackbarMessageFlow.value = "Failed to secure PIN with Android Keystore. Please try again."
+                }
+            )
         }
     }
 
     fun updateJournalPin(newPin: String) {
         viewModelScope.launch {
-            val payload = withContext(Dispatchers.Default) {
-                JournalLockManager.createEncryptedPinPayload(newPin)
+            val payloadResult = withContext(Dispatchers.Default) {
+                JournalLockManager.createEncryptedPinPayloadResult(newPin, pinKeyProvider)
             }
-            repository.setJournalLock(enabled = true, encryptedPinPayload = payload)
-            touchJournalSession()
-            snackbarMessageFlow.value = "Journal PIN updated."
+            payloadResult.fold(
+                onSuccess = { payload ->
+                    repository.setJournalLock(enabled = true, encryptedPinPayload = payload)
+                    repository.clearPinLockoutState()
+                    touchJournalSession()
+                    snackbarMessageFlow.value = "Journal PIN updated."
+                },
+                onFailure = {
+                    snackbarMessageFlow.value = "Failed to update PIN with Android Keystore. Existing PIN unchanged."
+                }
+            )
         }
     }
 
     fun disableJournalLock() {
         viewModelScope.launch {
             repository.setJournalLock(enabled = false, encryptedPinPayload = "")
+            repository.clearPinLockoutState()
             lastJournalUnlockMillisFlow.value = 0L
             lastJournalActivityMillisFlow.value = 0L
-            failedPinAttemptsFlow.value = 0
-            pinLockoutUntilMillisFlow.value = 0L
             snackbarMessageFlow.value = "Private Journal Lock disabled."
+        }
+    }
+
+    fun resetForgottenJournalLock() {
+        viewModelScope.launch {
+            repository.resetForgottenJournalLock()
+            lastJournalUnlockMillisFlow.value = 0L
+            lastJournalActivityMillisFlow.value = 0L
+            backgroundedAtElapsedMillisFlow.value = 0L
+            snackbarMessageFlow.value = "Journal lock removed and encrypted entries erased. Streak and goals preserved."
         }
     }
 
@@ -491,38 +524,70 @@ class IronWillViewModel(
         }
     }
 
-    suspend fun verifyAndUnlockJournalPin(pin: String): Boolean {
-        val now = System.currentTimeMillis()
-        if (now < pinLockoutUntilMillisFlow.value) {
-            return false
+    suspend fun verifyAndUnlockJournalPinDetailed(pin: String): PinCheckOutcome {
+        val settings = repository.userSettings.first()
+        val remaining = computeLockoutRemainingSeconds(settings)
+        if (remaining > 0) {
+            return PinCheckOutcome.LockedOut(remaining)
         }
-        val payload = uiState.value.settings.journalPinEncrypted
-        val valid = withContext(Dispatchers.Default) {
-            JournalLockManager.verifyPin(pin, payload)
+
+        val verification = withContext(Dispatchers.Default) {
+            JournalLockManager.verifyPinDetailed(pin, settings.journalPinEncrypted, pinKeyProvider)
         }
-        if (valid) {
-            failedPinAttemptsFlow.value = 0
-            pinLockoutUntilMillisFlow.value = 0L
-            lastJournalUnlockMillisFlow.value = now
-            lastJournalActivityMillisFlow.value = now
-        } else {
-            val attempts = failedPinAttemptsFlow.value + 1
-            if (attempts >= MAX_PIN_ATTEMPTS) {
-                failedPinAttemptsFlow.value = 0
-                pinLockoutUntilMillisFlow.value = now + PIN_LOCKOUT_MILLIS
-            } else {
-                failedPinAttemptsFlow.value = attempts
+        return when (verification) {
+            PinVerificationResult.Valid -> {
+                repository.clearPinLockoutState()
+                val now = System.currentTimeMillis()
+                lastJournalUnlockMillisFlow.value = now
+                lastJournalActivityMillisFlow.value = now
+                PinCheckOutcome.Unlocked
+            }
+            PinVerificationResult.KeystoreUnavailable -> {
+                PinCheckOutcome.KeystoreUnavailable
+            }
+            PinVerificationResult.InvalidPin -> {
+                val attempts = settings.pinFailedAttempts + 1
+                val nowElapsed = elapsedRealtimeProvider()
+                val currentBoot = bootCountProvider()
+                if (attempts >= MAX_PIN_ATTEMPTS) {
+                    val nextStage = (settings.pinLockoutStage + 1).coerceAtLeast(1)
+                    val lockoutDurationMillis = lockoutDurationForStage(nextStage)
+                    repository.setPinLockoutState(
+                        failedAttempts = 0,
+                        lockoutStage = nextStage,
+                        lockoutUntilElapsedMillis = nowElapsed + lockoutDurationMillis,
+                        lockoutSetAtElapsedMillis = nowElapsed,
+                        lockoutBootCount = currentBoot
+                    )
+                    PinCheckOutcome.LockedOut(((lockoutDurationMillis + 999L) / 1000L).toInt())
+                } else {
+                    repository.setPinLockoutState(
+                        failedAttempts = attempts,
+                        lockoutStage = settings.pinLockoutStage,
+                        lockoutUntilElapsedMillis = 0L,
+                        lockoutSetAtElapsedMillis = 0L,
+                        lockoutBootCount = currentBoot
+                    )
+                    PinCheckOutcome.WrongPin(
+                        attemptsRemaining = MAX_PIN_ATTEMPTS - attempts,
+                        lockedOutSeconds = 0
+                    )
+                }
             }
         }
-        return valid
+    }
+
+    suspend fun verifyAndUnlockJournalPin(pin: String): Boolean {
+        return verifyAndUnlockJournalPinDetailed(pin) == PinCheckOutcome.Unlocked
     }
 
     fun markJournalBiometricUnlocked() {
         val now = System.currentTimeMillis()
-        failedPinAttemptsFlow.value = 0
-        pinLockoutUntilMillisFlow.value = 0L
         lastJournalUnlockMillisFlow.value = now
         lastJournalActivityMillisFlow.value = now
+        viewModelScope.launch {
+            repository.clearPinLockoutState()
+        }
     }
 
     fun touchJournalSession() {
@@ -536,12 +601,17 @@ class IronWillViewModel(
         lastJournalActivityMillisFlow.value = 0L
     }
 
+    fun markExternalFlowLaunched() {
+        suppressNextBackgroundLock = true
+    }
+
     fun onAppBackgrounded(isChangingConfig: Boolean = false) {
         if (isChangingConfig) return
         isAppForegroundFlow.value = false
+        if (suppressNextBackgroundLock) return
         val s = uiState.value.settings
         if (!s.journalLockEnabled) return
-        backgroundedAtMillisFlow.value = System.currentTimeMillis()
+        backgroundedAtElapsedMillisFlow.value = elapsedRealtimeProvider()
         if (s.journalLockTimeoutMinutes == 0) {
             lastJournalUnlockMillisFlow.value = 0L
             lastJournalActivityMillisFlow.value = 0L
@@ -550,18 +620,26 @@ class IronWillViewModel(
 
     fun onAppForegrounded() {
         isAppForegroundFlow.value = true
-        val bgAt = backgroundedAtMillisFlow.value
-        backgroundedAtMillisFlow.value = 0L
+        if (suppressNextBackgroundLock) {
+            suppressNextBackgroundLock = false
+            backgroundedAtElapsedMillisFlow.value = 0L
+            return
+        }
+        val bgAt = backgroundedAtElapsedMillisFlow.value
+        backgroundedAtElapsedMillisFlow.value = 0L
         val s = uiState.value.settings
         if (!s.journalLockEnabled || bgAt <= 0L) return
         val timeoutMillis = s.journalLockTimeoutMinutes * 60_000L
-        if (timeoutMillis == 0L || (System.currentTimeMillis() - bgAt) >= timeoutMillis) {
+        if (timeoutMillis == 0L || (elapsedRealtimeProvider() - bgAt) >= timeoutMillis) {
             lastJournalUnlockMillisFlow.value = 0L
             lastJournalActivityMillisFlow.value = 0L
         }
     }
 
     suspend fun exportBackupDetails(): ExportBackupResult = repository.exportBackupDetails()
+
+    suspend fun prepareBackupPreview(json: String): Result<ImportBackupSummary> =
+        repository.prepareBackupPreview(json)
 
     fun importBackupJson(json: String) {
         viewModelScope.launch {
@@ -592,6 +670,7 @@ class IronWillViewModel(
             repository.resetAllData()
             lastJournalUnlockMillisFlow.value = 0L
             lastJournalActivityMillisFlow.value = 0L
+            backgroundedAtElapsedMillisFlow.value = 0L
             IronWillWidgetProvider.updateAllWidgets(getApplication())
             snackbarMessageFlow.value = "All app data has been reset."
         }
@@ -605,6 +684,23 @@ class IronWillViewModel(
         snackbarMessageFlow.value = null
     }
 
+    private fun computeLockoutRemainingSeconds(settings: UserSettings): Int {
+        val untilElapsed = settings.pinLockoutUntilElapsedMillis
+        if (untilElapsed <= 0L) return 0
+        val nowElapsed = elapsedRealtimeProvider()
+        val currentBoot = bootCountProvider()
+        val bootMatches = settings.pinLockoutBootCount < 0 ||
+            currentBoot < 0 ||
+            settings.pinLockoutBootCount == currentBoot
+        val monotonicMatches = nowElapsed >= settings.pinLockoutSetAtElapsedMillis
+        if (!bootMatches || !monotonicMatches) return 0
+        return if (untilElapsed > nowElapsed) {
+            ((untilElapsed - nowElapsed + 999L) / 1000L).toInt()
+        } else {
+            0
+        }
+    }
+
     private data class BaseDataBundle(
         val settings: UserSettings,
         val history: List<StreakRecordEntity>,
@@ -616,14 +712,23 @@ class IronWillViewModel(
 
     private data class SecuritySessionState(
         val lastUnlockMillis: Long,
-        val lastActivityMillis: Long,
-        val failedPinAttempts: Int,
-        val lockoutUntilMillis: Long
+        val lastActivityMillis: Long
     )
 
     companion object {
         private const val MAX_PIN_ATTEMPTS = 5
-        private const val PIN_LOCKOUT_MILLIS = 30_000L
+
+        fun lockoutDurationForStage(stage: Int): Long = when (stage) {
+            1 -> 30_000L
+            2 -> 120_000L
+            else -> 600_000L
+        }
+
+        private fun readBootCount(context: Context): Int {
+            return runCatching {
+                Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1)
+            }.getOrDefault(-1)
+        }
 
         fun provideFactory(application: IronWillApplication): ViewModelProvider.Factory {
             return object : ViewModelProvider.Factory {

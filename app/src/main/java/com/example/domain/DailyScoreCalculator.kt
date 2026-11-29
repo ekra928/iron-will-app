@@ -91,7 +91,7 @@ object DailyScoreCalculator {
         }
         val goalPoints = when {
             completedGoalOnDate || goalFraction >= 1.0 -> 25
-            streakActiveOnDate && goalFraction > 0.0 -> 15 + (goalFraction * 10.0).toInt().coerceIn(0, 9)
+            streakActiveOnDate && goalFraction > 0.0 -> (goalFraction * 25.0).toInt().coerceIn(0, 25)
             else -> 0
         }
 

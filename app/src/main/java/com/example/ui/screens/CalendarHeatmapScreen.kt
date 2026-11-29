@@ -99,7 +99,7 @@ fun CalendarHeatmapScreen(
     val displayedMonth = remember(today, currentMonthOffset) {
         YearMonth.from(today).plusMonths(currentMonthOffset.toLong())
     }
-    var selectedDayStatus by remember { mutableStateOf<DayCalendarStatus?>(null) }
+    var selectedDateIso by rememberSaveable { mutableStateOf<String?>(null) }
 
     val zone = remember { ZoneId.systemDefault() }
     val monthFormatter = remember { DateTimeFormatter.ofPattern("MMMM yyyy") }
@@ -329,7 +329,7 @@ fun CalendarHeatmapScreen(
                                             dayNumber = dayNumber,
                                             status = status,
                                             isToday = status.date == today,
-                                            onClick = { selectedDayStatus = status },
+                                            onClick = { selectedDateIso = status.date.toString() },
                                             modifier = Modifier.weight(1f)
                                         )
                                     } else {
@@ -392,9 +392,14 @@ fun CalendarHeatmapScreen(
     }
 
     // Selected Date Detail Dialog
+    val selectedDayStatus = remember(selectedDateIso, dayStatuses) {
+        selectedDateIso?.let { iso ->
+            dayStatuses.values.firstOrNull { it.date.toString() == iso }
+        }
+    }
     selectedDayStatus?.let { status ->
         AlertDialog(
-            onDismissRequest = { selectedDayStatus = null },
+            onDismissRequest = { selectedDateIso = null },
             containerColor = palette.surfaceCardElevated,
             titleContentColor = TextPrimary,
             textContentColor = TextSecondary,
@@ -468,7 +473,7 @@ fun CalendarHeatmapScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { selectedDayStatus = null }) {
+                TextButton(onClick = { selectedDateIso = null }) {
                     Text("Close", color = palette.primaryAccent)
                 }
             }

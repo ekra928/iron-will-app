@@ -53,8 +53,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -95,10 +97,12 @@ fun HomeScreen(
 ) {
     val palette = LocalAppPalette.current
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
 
     var showResetDialog by rememberSaveable { mutableStateOf(false) }
     var resetReasonNote by rememberSaveable { mutableStateOf("") }
     var showBadgeDialog by rememberSaveable { mutableStateOf(false) }
+    var isSharing by remember { mutableStateOf(false) }
 
     val resetInteractionSource = remember { MutableInteractionSource() }
     val isResetPressed by resetInteractionSource.collectIsPressedAsState()
@@ -171,16 +175,28 @@ fun HomeScreen(
             ) {
                 IconButton(
                     onClick = {
-                        ShareProgressHelper.shareProgressImage(
-                            context = context,
-                            elapsed = uiState.elapsed,
-                            levelName = uiState.currentLevel.name,
-                            badgeLabel = uiState.settings.badgeLabel,
-                            quote = uiState.settings.customQuote,
-                            goalDays = uiState.settings.activeGoalDays,
-                            theme = palette
-                        )
+                        if (!isSharing) {
+                            isSharing = true
+                            scope.launch {
+                                try {
+                                    ShareProgressHelper.shareProgressImage(
+                                        context = context,
+                                        elapsed = uiState.elapsed,
+                                        levelName = uiState.currentLevel.name,
+                                        badgeLabel = uiState.settings.badgeLabel,
+                                        quote = uiState.settings.customQuote,
+                                        goalDays = uiState.settings.activeGoalDays,
+                                        theme = palette
+                                    ).onFailure {
+                                        onShowMessage("Unable to share progress image right now.")
+                                    }
+                                } finally {
+                                    isSharing = false
+                                }
+                            }
+                        }
                     },
+                    enabled = !isSharing,
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
                         .testTag("header_share_button")

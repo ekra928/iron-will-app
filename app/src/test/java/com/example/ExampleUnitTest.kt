@@ -172,4 +172,60 @@ class ExampleUnitTest {
         assertTrue(DailyScoreCalculator.motivationalMessageForScore(10).contains("Hold The Line"))
         assertTrue(DailyScoreCalculator.motivationalMessageForScore(0).contains("Fresh Hour"))
     }
+
+    @Test
+    fun dailyScoreCalculator_scalesGoalPointsLinearlyWithoutFreeBasePoints() {
+        val zone = ZoneId.systemDefault()
+        val today = LocalDate.now()
+        val startDay0 = today.atStartOfDay(zone).toInstant().toEpochMilli()
+
+        val zeroProgress = DailyScoreCalculator.calculateForDate(
+            date = today,
+            streakStartMillis = startDay0,
+            streakHistory = emptyList(),
+            journalEntries = emptyList(),
+            goals = emptyList(),
+            activeGoalDays = 30,
+            nowMillis = startDay0
+        )
+        assertEquals(0, zeroProgress.goalPoints)
+
+        // 6 days out of 30 days = 20% -> 5 points (previously erroneously got 15 free base points)
+        val sixDaysMillis = startDay0 + (6L * 86_400_000L)
+        val twentyPercent = DailyScoreCalculator.calculateForDate(
+            date = today.plusDays(6),
+            streakStartMillis = startDay0,
+            streakHistory = emptyList(),
+            journalEntries = emptyList(),
+            goals = emptyList(),
+            activeGoalDays = 30,
+            nowMillis = sixDaysMillis
+        )
+        assertEquals(5, twentyPercent.goalPoints)
+
+        // 15 days out of 30 days = 50% -> 12 points
+        val fifteenDaysMillis = startDay0 + (15L * 86_400_000L)
+        val halfGoal = DailyScoreCalculator.calculateForDate(
+            date = today.plusDays(15),
+            streakStartMillis = startDay0,
+            streakHistory = emptyList(),
+            journalEntries = emptyList(),
+            goals = emptyList(),
+            activeGoalDays = 30,
+            nowMillis = fifteenDaysMillis
+        )
+        assertEquals(12, halfGoal.goalPoints)
+    }
+
+    @Test
+    fun formatDurationReadable_formatsSecondsMinutesHoursAndDaysAccurately() {
+        assertEquals("0m 0s", DisciplineCatalog.formatDurationReadable(0L))
+        assertEquals("0m 0s", DisciplineCatalog.formatDurationReadable(-5_000L))
+        assertEquals("0m 45s", DisciplineCatalog.formatDurationReadable(45_000L))
+        assertEquals("1h 1m", DisciplineCatalog.formatDurationReadable(3_661_000L))
+        assertEquals(
+            "2d 3h 4m",
+            DisciplineCatalog.formatDurationReadable((2L * 86_400_000L) + (3L * 3_600_000L) + (4L * 60_000L))
+        )
+    }
 }

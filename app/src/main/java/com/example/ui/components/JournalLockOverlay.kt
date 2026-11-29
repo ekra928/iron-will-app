@@ -1,7 +1,10 @@
 package com.example.ui.components
 
+import android.os.CancellationSignal
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,6 +28,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -32,11 +36,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
-import android.os.CancellationSignal
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -54,30 +58,72 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.security.JournalLockManager
+import com.example.ui.PinCheckOutcome
 import com.example.ui.theme.DangerCrimson
 import com.example.ui.theme.LocalAppPalette
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
 fun JournalLockGate(
     biometricEnabled: Boolean,
-    onVerifyPin: suspend (String) -> Boolean,
+    onVerifyPinDetailed: suspend (String) -> PinCheckOutcome,
     onBiometricUnlocked: () -> Unit,
+    onForgotPinEraseJournal: () -> Unit,
     modifier: Modifier = Modifier,
-    pinLockoutRemainingSeconds: Int = 0
+    pinLockoutRemainingSeconds: Int = 0,
+    resumeTick: Int = 0
 ) {
     val palette = LocalAppPalette.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val biometricSupported = remember(context) { JournalLockManager.isBiometricAvailable(context) }
+    val biometricSupported = remember(context, resumeTick) {
+        JournalLockManager.isBiometricAvailable(context)
+    }
 
     var enteredPin by rememberSaveable { mutableStateOf("") }
     var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
     var hasAutoPromptedBiometric by rememberSaveable { mutableStateOf(false) }
+    var showForgotPinDialog by rememberSaveable { mutableStateOf(false) }
     var isVerifying by remember { mutableStateOf(false) }
     var activeSignal by remember { mutableStateOf<CancellationSignal?>(null) }
+
+    fun submitPin(pinToVerify: String) {
+        if (isVerifying || pinLockoutRemainingSeconds > 0) return
+        if (!JournalLockManager.isValidPinFormat(pinToVerify)) {
+            errorMessage = "Enter a 4- or 6-digit PIN."
+            return
+        }
+        isVerifying = true
+        scope.launch {
+            val outcome = onVerifyPinDetailed(pinToVerify)
+            isVerifying = false
+            when (outcome) {
+                PinCheckOutcome.Unlocked -> {
+                    enteredPin = ""
+                    errorMessage = null
+                }
+                is PinCheckOutcome.WrongPin -> {
+                    enteredPin = ""
+                    errorMessage = if (outcome.attemptsRemaining > 0) {
+                        "Incorrect PIN. ${outcome.attemptsRemaining} attempt(s) left before cooldown."
+                    } else {
+                        "Incorrect PIN."
+                    }
+                }
+                is PinCheckOutcome.LockedOut -> {
+                    enteredPin = ""
+                    errorMessage = "Too many failed attempts. Try again in ${outcome.remainingSeconds}s."
+                }
+                PinCheckOutcome.KeystoreUnavailable -> {
+                    enteredPin = ""
+                    errorMessage = "Android Keystore key unavailable. Use Biometrics or 'Forgot PIN?' to reset lock."
+                }
+            }
+        }
+    }
 
     fun launchBiometric() {
         if (biometricEnabled && biometricSupported && pinLockoutRemainingSeconds == 0) {
@@ -143,7 +189,7 @@ fun JournalLockGate(
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "Enter your 4-digit PIN to access your Story",
+                    text = "Enter your 4- or 6-digit PIN to access your Story",
                     style = MaterialTheme.typography.bodyMedium,
                     color = TextSecondary,
                     textAlign = TextAlign.Center
@@ -151,16 +197,17 @@ fun JournalLockGate(
 
                 Spacer(modifier = Modifier.height(18.dp))
 
-                // 4 PIN Dots
-                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    for (i in 0 until 4) {
+                // 6 PIN Dots (dots 5-6 subtly dimmed until used so 4-digit and 6-digit both feel natural)
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    for (i in 0 until 6) {
                         val filled = i < enteredPin.length
+                        val inactiveAlpha = if (i < 4) 0.20f else 0.08f
                         Box(
                             modifier = Modifier
-                                .size(16.dp)
+                                .size(14.dp)
                                 .clip(CircleShape)
                                 .background(
-                                    if (filled) palette.primaryAccent else Color.White.copy(alpha = 0.16f)
+                                    if (filled) palette.primaryAccent else Color.White.copy(alpha = inactiveAlpha)
                                 )
                         )
                     }
@@ -237,20 +284,12 @@ fun JournalLockGate(
                                     else -> {
                                         PinKeyButton(
                                             onClick = {
-                                                if (enteredPin.length < 4 && !isVerifying && pinLockoutRemainingSeconds == 0) {
+                                                if (enteredPin.length < 6 && !isVerifying && pinLockoutRemainingSeconds == 0) {
                                                     val nextPin = enteredPin + key
                                                     enteredPin = nextPin
                                                     errorMessage = null
-                                                    if (nextPin.length == 4) {
-                                                        isVerifying = true
-                                                        scope.launch {
-                                                            val ok = onVerifyPin(nextPin)
-                                                            isVerifying = false
-                                                            if (!ok) {
-                                                                enteredPin = ""
-                                                                errorMessage = "Incorrect PIN. Try again."
-                                                            }
-                                                        }
+                                                    if (nextPin.length == 6) {
+                                                        submitPin(nextPin)
                                                     }
                                                 }
                                             },
@@ -271,9 +310,126 @@ fun JournalLockGate(
                         }
                     }
                 }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Button(
+                    onClick = { submitPin(enteredPin) },
+                    enabled = JournalLockManager.isValidPinFormat(enteredPin) && !isVerifying && pinLockoutRemainingSeconds == 0,
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.primaryAccent),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("pin_unlock_button")
+                ) {
+                    Text(
+                        text = if (isVerifying) "Verifying..." else "Unlock Journal",
+                        color = Color.White
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(4.dp))
+
+                TextButton(
+                    onClick = { showForgotPinDialog = true },
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("forgot_pin_button")
+                ) {
+                    Text(
+                        text = "Forgot PIN?",
+                        color = TextSecondary
+                    )
+                }
             }
         }
     }
+
+    if (showForgotPinDialog) {
+        ForgotPinEraseDialog(
+            onDismiss = { showForgotPinDialog = false },
+            onConfirmErase = {
+                showForgotPinDialog = false
+                onForgotPinEraseJournal()
+            }
+        )
+    }
+}
+
+@Composable
+private fun ForgotPinEraseDialog(
+    onDismiss: () -> Unit,
+    onConfirmErase: () -> Unit
+) {
+    val palette = LocalAppPalette.current
+    val holdInteractionSource = remember { MutableInteractionSource() }
+    val isHolding by holdInteractionSource.collectIsPressedAsState()
+    var holdProgress by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(isHolding) {
+        if (isHolding) {
+            for (step in 1..100) {
+                delay(20L)
+                holdProgress = step / 100f
+            }
+            onConfirmErase()
+        } else {
+            holdProgress = 0f
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.surfaceCardElevated,
+        titleContentColor = TextPrimary,
+        textContentColor = TextSecondary,
+        title = {
+            Text(
+                text = "Forgot Journal PIN?",
+                style = MaterialTheme.typography.titleLarge
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "For your privacy, Iron Will cannot recover or bypass a forgotten PIN.\n\n" +
+                        "Resetting the lock will permanently erase all encrypted journal entries in Story. " +
+                        "Your current streak, streak history, goals, achievements, and settings will be preserved.",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                if (holdProgress > 0f) {
+                    LinearProgressIndicator(
+                        progress = { holdProgress },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(50)),
+                        color = DangerCrimson,
+                        trackColor = Color.White.copy(alpha = 0.12f)
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { /* Requires 2-second press-and-hold */ },
+                interactionSource = holdInteractionSource,
+                colors = ButtonDefaults.buttonColors(containerColor = DangerCrimson),
+                modifier = Modifier.testTag("forgot_pin_hold_button")
+            ) {
+                Text(
+                    text = if (isHolding) "Keep Holding..." else "Hold 2s to Erase Journal & Unlock",
+                    color = Color.White
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = TextSecondary)
+            }
+        }
+    )
 }
 
 @Composable
@@ -317,18 +473,18 @@ fun SetJournalPinDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Set a 4-digit PIN. It is hashed with PBKDF2 and protected by Android Keystore.",
+                    text = "Set a 4- or 6-digit PIN. It is hashed with PBKDF2 and protected by Android Keystore.",
                     style = MaterialTheme.typography.bodyMedium
                 )
                 OutlinedTextField(
                     value = pin,
                     onValueChange = {
-                        if (it.length <= 4 && it.all { c -> c.isDigit() }) {
+                        if (it.length <= 6 && it.all { c -> c.isDigit() }) {
                             pin = it
                             errorMsg = null
                         }
                     },
-                    label = { Text("4-Digit PIN") },
+                    label = { Text("4- or 6-Digit PIN") },
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                     singleLine = true,
@@ -337,7 +493,7 @@ fun SetJournalPinDialog(
                 OutlinedTextField(
                     value = confirmPin,
                     onValueChange = {
-                        if (it.length <= 4 && it.all { c -> c.isDigit() }) {
+                        if (it.length <= 6 && it.all { c -> c.isDigit() }) {
                             confirmPin = it
                             errorMsg = null
                         }
@@ -356,7 +512,7 @@ fun SetJournalPinDialog(
             Button(
                 onClick = {
                     when {
-                        pin.length != 4 -> errorMsg = "Enter a 4-digit PIN."
+                        !JournalLockManager.isValidPinFormat(pin) -> errorMsg = "Enter a 4- or 6-digit PIN."
                         pin != confirmPin -> errorMsg = "PINs do not match."
                         else -> onConfirmPin(pin)
                     }
@@ -380,15 +536,18 @@ fun VerifyJournalPinDialog(
     message: String,
     biometricEnabled: Boolean,
     pinLockoutRemainingSeconds: Int,
-    onVerifyPin: suspend (String) -> Boolean,
+    onVerifyPinDetailed: suspend (String) -> PinCheckOutcome,
     onBiometricVerified: () -> Unit,
     onVerified: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    resumeTick: Int = 0
 ) {
     val palette = LocalAppPalette.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val biometricSupported = remember(context) { JournalLockManager.isBiometricAvailable(context) }
+    val biometricSupported = remember(context, resumeTick) {
+        JournalLockManager.isBiometricAvailable(context)
+    }
 
     var pin by rememberSaveable { mutableStateOf("") }
     var errorMsg by rememberSaveable { mutableStateOf<String?>(null) }
@@ -419,12 +578,12 @@ fun VerifyJournalPinDialog(
                 OutlinedTextField(
                     value = pin,
                     onValueChange = {
-                        if (it.length <= 4 && it.all { c -> c.isDigit() }) {
+                        if (it.length <= 6 && it.all { c -> c.isDigit() }) {
                             pin = it
                             errorMsg = null
                         }
                     },
-                    label = { Text("Current 4-Digit PIN") },
+                    label = { Text("Current PIN (4 or 6 digits)") },
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                     singleLine = true,
@@ -465,18 +624,31 @@ fun VerifyJournalPinDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    if (pin.length != 4) {
-                        errorMsg = "Enter your 4-digit PIN."
+                    if (!JournalLockManager.isValidPinFormat(pin)) {
+                        errorMsg = "Enter your 4- or 6-digit PIN."
                     } else if (!isVerifying && pinLockoutRemainingSeconds == 0) {
                         isVerifying = true
                         scope.launch {
-                            val ok = onVerifyPin(pin)
+                            val outcome = onVerifyPinDetailed(pin)
                             isVerifying = false
-                            if (ok) {
-                                onVerified()
-                            } else {
-                                pin = ""
-                                errorMsg = "Incorrect PIN."
+                            when (outcome) {
+                                PinCheckOutcome.Unlocked -> onVerified()
+                                is PinCheckOutcome.WrongPin -> {
+                                    pin = ""
+                                    errorMsg = if (outcome.attemptsRemaining > 0) {
+                                        "Incorrect PIN (${outcome.attemptsRemaining} attempts left)."
+                                    } else {
+                                        "Incorrect PIN."
+                                    }
+                                }
+                                is PinCheckOutcome.LockedOut -> {
+                                    pin = ""
+                                    errorMsg = "Too many failed attempts. Try again in ${outcome.remainingSeconds}s."
+                                }
+                                PinCheckOutcome.KeystoreUnavailable -> {
+                                    pin = ""
+                                    errorMsg = "Android Keystore key unavailable. Use Biometrics or reset lock in Story."
+                                }
                             }
                         }
                     }
@@ -494,3 +666,4 @@ fun VerifyJournalPinDialog(
         }
     )
 }
+

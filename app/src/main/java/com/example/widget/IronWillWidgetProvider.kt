@@ -14,6 +14,7 @@ import com.example.domain.DisciplineCatalog
 import com.example.domain.ElapsedStreakTime
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 class IronWillWidgetProvider : AppWidgetProvider() {
@@ -24,13 +25,15 @@ class IronWillWidgetProvider : AppWidgetProvider() {
         appWidgetIds: IntArray
     ) {
         val pendingResult = goAsync()
-        CoroutineScope(Dispatchers.IO).launch {
+        widgetScope.launch {
             try {
-                val prefs = UserPreferencesRepository(context.applicationContext)
-                val settings = prefs.getSnapshot()
-                for (appWidgetId in appWidgetIds) {
-                    val views = buildRemoteViews(context, settings)
-                    appWidgetManager.updateAppWidget(appWidgetId, views)
+                runCatching {
+                    val prefs = UserPreferencesRepository(context.applicationContext)
+                    val settings = prefs.getSnapshot()
+                    for (appWidgetId in appWidgetIds) {
+                        val views = buildRemoteViews(context, settings)
+                        appWidgetManager.updateAppWidget(appWidgetId, views)
+                    }
                 }
             } finally {
                 pendingResult?.finish()
@@ -39,9 +42,11 @@ class IronWillWidgetProvider : AppWidgetProvider() {
     }
 
     companion object {
+        private val widgetScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
         fun updateAllWidgets(context: Context) {
-            CoroutineScope(Dispatchers.IO).launch {
-                updateAllWidgetsNow(context)
+            widgetScope.launch {
+                runCatching { updateAllWidgetsNow(context) }
             }
         }
 

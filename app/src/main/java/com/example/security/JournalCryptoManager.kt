@@ -18,24 +18,43 @@ object AndroidJournalKeyProvider : KeyStoreKeyProvider {
     private const val KEY_ALIAS = "iron_will_journal_data_key"
     private const val KEY_SIZE_BITS = 256
 
-    override fun getOrCreateKey(): SecretKey {
-        val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
-        val existing = keyStore.getKey(KEY_ALIAS, null) as? SecretKey
-        if (existing != null) return existing
+    @Volatile
+    private var cachedKey: SecretKey? = null
+    private val keyLock = Any()
 
-        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
-        val spec = KeyGenParameterSpec.Builder(
-            KEY_ALIAS,
-            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
-        )
-            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-            .setKeySize(KEY_SIZE_BITS)
-            .setRandomizedEncryptionRequired(true)
-            .build()
-        generator.init(spec)
-        return generator.generateKey()
+    override fun getOrCreateKey(): SecretKey {
+        cachedKey?.let { return it }
+        return synchronized(keyLock) {
+            cachedKey?.let { return it }
+            val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+            val existing = keyStore.getKey(KEY_ALIAS, null) as? SecretKey
+            val resolved = existing ?: run {
+                val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
+                val spec = KeyGenParameterSpec.Builder(
+                    KEY_ALIAS,
+                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+                )
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setKeySize(KEY_SIZE_BITS)
+                    .setRandomizedEncryptionRequired(true)
+                    .build()
+                generator.init(spec)
+                generator.generateKey()
+            }
+            cachedKey = resolved
+            resolved
+        }
     }
+
+    fun invalidateCache() {
+        cachedKey = null
+    }
+}
+
+sealed interface EncryptionResult {
+    data class Success(val value: String) : EncryptionResult
+    data class Failure(val error: Throwable) : EncryptionResult
 }
 
 sealed interface DecryptionResult {
@@ -53,16 +72,30 @@ class JournalCryptoManager(
 
     fun isEncrypted(value: String): Boolean = value.startsWith(ENVELOPE_PREFIX)
 
-    fun encrypt(plaintext: String): String {
-        if (isEncrypted(plaintext)) return plaintext
-        val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, keyProvider.getOrCreateKey())
-        val iv = cipher.iv
-        val ciphertext = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
+    fun encryptResult(plaintext: String): EncryptionResult {
+        if (isEncrypted(plaintext)) return EncryptionResult.Success(plaintext)
+        return runCatching {
+            val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
+            cipher.init(Cipher.ENCRYPT_MODE, keyProvider.getOrCreateKey())
+            val iv = cipher.iv
+            val ciphertext = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
 
-        val ivB64 = Base64.getEncoder().encodeToString(iv)
-        val cipherB64 = Base64.getEncoder().encodeToString(ciphertext)
-        return "$ENVELOPE_PREFIX$ivB64:$cipherB64"
+            val ivB64 = Base64.getEncoder().encodeToString(iv)
+            val cipherB64 = Base64.getEncoder().encodeToString(ciphertext)
+            EncryptionResult.Success("$ENVELOPE_PREFIX$ivB64:$cipherB64")
+        }.getOrElse { error ->
+            if (keyProvider === AndroidJournalKeyProvider) {
+                AndroidJournalKeyProvider.invalidateCache()
+            }
+            EncryptionResult.Failure(error)
+        }
+    }
+
+    fun encrypt(plaintext: String): String {
+        return when (val res = encryptResult(plaintext)) {
+            is EncryptionResult.Success -> res.value
+            is EncryptionResult.Failure -> throw res.error
+        }
     }
 
     fun decrypt(storedValue: String): DecryptionResult {
@@ -88,7 +121,12 @@ class JournalCryptoManager(
             DecryptionResult.Success(String(plainBytes, Charsets.UTF_8), wasLegacyPlaintext = false)
         }.fold(
             onSuccess = { it },
-            onFailure = { DecryptionResult.Failure(it) }
+            onFailure = { error ->
+                if (keyProvider === AndroidJournalKeyProvider) {
+                    AndroidJournalKeyProvider.invalidateCache()
+                }
+                DecryptionResult.Failure(error)
+            }
         )
     }
 

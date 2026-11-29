@@ -38,9 +38,12 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -75,12 +78,15 @@ import java.time.format.DateTimeFormatter
 fun ProgressReportScreen(
     uiState: IronWillUiState,
     onBack: () -> Unit,
+    onShowMessage: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onBack)
 
     val palette = LocalAppPalette.current
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var isSharing by remember { mutableStateOf(false) }
     var periodTab by rememberSaveable { mutableIntStateOf(0) } // 0 = Weekly (7d), 1 = Monthly (30d)
     val periodDays = if (periodTab == 0) 7 else 30
     val periodTitle = if (periodTab == 0) "Weekly Report (7 Days)" else "Monthly Report (30 Days)"
@@ -188,25 +194,38 @@ fun ProgressReportScreen(
                     )
                 }
             }
+            val triggerShare: () -> Unit = {
+                if (!isSharing) {
+                    isSharing = true
+                    scope.launch {
+                        try {
+                            ShareProgressHelper.shareReportImage(
+                                context = context,
+                                payload = ReportSharePayload(
+                                    periodTitle = periodTitle,
+                                    currentStreakText = currentStreakText,
+                                    bestStreakText = bestStreakText,
+                                    totalResets = uiState.settings.totalRelapses,
+                                    completedGoals = completedGoalsCount,
+                                    journalCount = uiState.journalEntries.size,
+                                    achievementsUnlocked = unlockedCountText,
+                                    todayScore = uiState.todayScore.totalScore,
+                                    averageScore = avgScore,
+                                    dailyTrendScores = trendScores.map { it.second }
+                                ),
+                                theme = palette
+                            ).onFailure {
+                                onShowMessage("Unable to share report image right now.")
+                            }
+                        } finally {
+                            isSharing = false
+                        }
+                    }
+                }
+            }
             IconButton(
-                onClick = {
-                    ShareProgressHelper.shareReportImage(
-                        context = context,
-                        payload = ReportSharePayload(
-                            periodTitle = periodTitle,
-                            currentStreakText = currentStreakText,
-                            bestStreakText = bestStreakText,
-                            totalResets = uiState.settings.totalRelapses,
-                            completedGoals = completedGoalsCount,
-                            journalCount = uiState.journalEntries.size,
-                            achievementsUnlocked = unlockedCountText,
-                            todayScore = uiState.todayScore.totalScore,
-                            averageScore = avgScore,
-                            dailyTrendScores = trendScores.map { it.second }
-                        ),
-                        theme = palette
-                    )
-                },
+                onClick = triggerShare,
+                enabled = !isSharing,
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
                     .testTag("share_report_icon_button")
@@ -460,23 +479,35 @@ fun ProgressReportScreen(
             item {
                 Button(
                     onClick = {
-                        ShareProgressHelper.shareReportImage(
-                            context = context,
-                            payload = ReportSharePayload(
-                                periodTitle = periodTitle,
-                                currentStreakText = currentStreakText,
-                                bestStreakText = bestStreakText,
-                                totalResets = uiState.settings.totalRelapses,
-                                completedGoals = completedGoalsCount,
-                                journalCount = uiState.journalEntries.size,
-                                achievementsUnlocked = unlockedCountText,
-                                todayScore = uiState.todayScore.totalScore,
-                                averageScore = avgScore,
-                                dailyTrendScores = trendScores.map { it.second }
-                            ),
-                            theme = palette
-                        )
+                        if (!isSharing) {
+                            isSharing = true
+                            scope.launch {
+                                try {
+                                    ShareProgressHelper.shareReportImage(
+                                        context = context,
+                                        payload = ReportSharePayload(
+                                            periodTitle = periodTitle,
+                                            currentStreakText = currentStreakText,
+                                            bestStreakText = bestStreakText,
+                                            totalResets = uiState.settings.totalRelapses,
+                                            completedGoals = completedGoalsCount,
+                                            journalCount = uiState.journalEntries.size,
+                                            achievementsUnlocked = unlockedCountText,
+                                            todayScore = uiState.todayScore.totalScore,
+                                            averageScore = avgScore,
+                                            dailyTrendScores = trendScores.map { it.second }
+                                        ),
+                                        theme = palette
+                                    ).onFailure {
+                                        onShowMessage("Unable to share report image right now.")
+                                    }
+                                } finally {
+                                    isSharing = false
+                                }
+                            }
+                        }
                     },
+                    enabled = !isSharing,
                     colors = ButtonDefaults.buttonColors(containerColor = palette.primaryAccent),
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier

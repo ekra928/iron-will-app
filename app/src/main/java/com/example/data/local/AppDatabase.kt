@@ -12,9 +12,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         StreakRecordEntity::class,
         JournalEntryEntity::class,
         GoalMilestoneEntity::class,
-        DailyScoreEntity::class
+        DailyScoreEntity::class,
+        MyWhyEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -22,6 +23,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun journalDao(): JournalDao
     abstract fun goalDao(): GoalDao
     abstract fun dailyScoreDao(): DailyScoreDao
+    abstract fun myWhyDao(): MyWhyDao
 
     companion object {
         @Volatile
@@ -45,6 +47,22 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `my_why_reasons` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `text` TEXT NOT NULL,
+                        `emoji` TEXT NOT NULL,
+                        `sortOrder` INTEGER NOT NULL,
+                        `createdAtMillis` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -52,7 +70,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "iron_will_database"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { INSTANCE = it }
             }

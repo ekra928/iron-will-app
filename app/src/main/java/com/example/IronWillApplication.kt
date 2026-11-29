@@ -19,6 +19,7 @@ class IronWillApplication : Application() {
             journalDao = database.journalDao(),
             goalDao = database.goalDao(),
             dailyScoreDao = database.dailyScoreDao(),
+            myWhyDao = database.myWhyDao(),
             preferences = preferencesRepository,
             journalCrypto = journalCryptoManager,
             runInTransaction = { block -> database.withTransaction { block() } }

@@ -34,9 +34,11 @@ import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.EmojiEvents
+import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FormatQuote
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -66,16 +68,18 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.domain.DisciplineCatalog
 import com.example.ui.IronWillUiState
 import com.example.ui.components.GlassCard
+import com.example.ui.components.ResetStreakConfirmationDialog
 import com.example.ui.components.StreakCircularTimer
-import com.example.ui.theme.DangerCrimson
 import com.example.ui.theme.LocalAppPalette
 import com.example.ui.theme.OutfitFontFamily
 import com.example.ui.theme.TextPrimary
@@ -90,6 +94,8 @@ fun HomeScreen(
     onOpenDisciplineLevels: () -> Unit,
     onOpenCalendar: () -> Unit,
     onOpenReports: () -> Unit,
+    onOpenSos: () -> Unit,
+    onOpenMyWhy: () -> Unit,
     onResetStreak: (String) -> Unit,
     onCustomizeBadge: (String, String) -> Unit,
     onShowMessage: (String) -> Unit,
@@ -100,16 +106,15 @@ fun HomeScreen(
     val scope = rememberCoroutineScope()
 
     var showResetDialog by rememberSaveable { mutableStateOf(false) }
-    var resetReasonNote by rememberSaveable { mutableStateOf("") }
     var showBadgeDialog by rememberSaveable { mutableStateOf(false) }
     var isSharing by remember { mutableStateOf(false) }
 
-    val resetInteractionSource = remember { MutableInteractionSource() }
-    val isResetPressed by resetInteractionSource.collectIsPressedAsState()
-    val resetScale by animateFloatAsState(
-        targetValue = if (isResetPressed) 0.92f else 1f,
-        animationSpec = spring(dampingRatio = 0.6f),
-        label = "reset_scale"
+    val sosInteractionSource = remember { MutableInteractionSource() }
+    val isSosPressed by sosInteractionSource.collectIsPressedAsState()
+    val sosScale by animateFloatAsState(
+        targetValue = if (uiState.settings.reduceMotion || !isSosPressed) 1f else 0.97f,
+        animationSpec = spring(dampingRatio = 0.7f),
+        label = "sos_cta_scale"
     )
 
     val badgeOption = remember(uiState.settings.badgeIconId) {
@@ -312,48 +317,83 @@ fun HomeScreen(
 
         Spacer(modifier = Modifier.height(22.dp))
 
-        // 5. LARGE ORANGE CIRCULAR RESET BUTTON
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(
+        // 5. PRIMARY SOS CTA ("I'm feeling weak") + MUTED RESET ACTION
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 600.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Button(
+                onClick = onOpenSos,
+                interactionSource = sosInteractionSource,
+                shape = RoundedCornerShape(18.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = palette.primaryAccent),
                 modifier = Modifier
-                    .scale(resetScale)
-                    .size(70.dp)
+                    .fillMaxWidth()
+                    .scale(sosScale)
+                    .minimumInteractiveComponentSize()
                     .shadow(
-                        elevation = 16.dp,
-                        shape = CircleShape,
+                        elevation = 12.dp,
+                        shape = RoundedCornerShape(18.dp),
                         ambientColor = palette.primaryAccent,
                         spotColor = palette.primaryAccent
                     )
-                    .clip(CircleShape)
-                    .background(
-                        Brush.linearGradient(
-                            listOf(palette.primaryAccent, palette.secondaryAccent)
+                    .testTag("sos_feeling_weak_button")
+            ) {
+                Row(
+                    modifier = Modifier.padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Shield,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column {
+                        Text(
+                            text = stringResource(R.string.home_feeling_weak_cta),
+                            fontFamily = OutfitFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 17.sp,
+                            color = Color.White
                         )
-                    )
-                    .clickable(
-                        interactionSource = resetInteractionSource,
-                        indication = null,
-                        onClick = { showResetDialog = true }
-                    )
-                    .testTag("reset_streak_button"),
-                contentAlignment = Alignment.Center
+                        Text(
+                            text = stringResource(R.string.home_feeling_weak_subtitle),
+                            fontSize = 12.sp,
+                            color = Color.White.copy(alpha = 0.85f)
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            TextButton(
+                onClick = { showResetDialog = true },
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("reset_streak_button")
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Refresh,
-                    contentDescription = "Reset Streak",
-                    tint = Color.White,
-                    modifier = Modifier.size(34.dp)
+                    contentDescription = null,
+                    tint = TextSecondary,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = stringResource(R.string.home_reset_muted),
+                    fontSize = 13.sp,
+                    color = TextSecondary
                 )
             }
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = "Reset",
-                style = MaterialTheme.typography.labelSmall,
-                color = TextSecondary
-            )
         }
 
-        Spacer(modifier = Modifier.height(20.dp))
+        Spacer(modifier = Modifier.height(14.dp))
 
         // 6. DAILY MOTIVATIONAL QUOTE & QUICK STATS
         Column(
@@ -362,6 +402,104 @@ fun HomeScreen(
                 .widthIn(max = 600.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            val dailyWhy = uiState.dailyMyWhy
+            if (dailyWhy != null) {
+                GlassCard(
+                    modifier = Modifier
+                        .clickable(onClick = onOpenMyWhy)
+                        .testTag("home_daily_my_why_card")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        if (dailyWhy.emoji.isNotBlank()) {
+                            Text(
+                                text = dailyWhy.emoji,
+                                fontSize = 24.sp
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Favorite,
+                                contentDescription = null,
+                                tint = palette.secondaryAccent,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.my_why_home_card_label),
+                                style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
+                                color = palette.secondaryAccent
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = dailyWhy.text,
+                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
+                                color = TextPrimary
+                            )
+                        }
+                        IconButton(
+                            onClick = onOpenMyWhy,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("open_my_why_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Edit,
+                                contentDescription = stringResource(R.string.my_why_manage_cd),
+                                tint = TextSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            } else {
+                Surface(
+                    onClick = onOpenMyWhy,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .testTag("open_my_why_button"),
+                    shape = RoundedCornerShape(16.dp),
+                    color = palette.surfaceCard,
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Favorite,
+                                contentDescription = null,
+                                tint = palette.secondaryAccent,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = stringResource(
+                                    R.string.my_why_home_empty_cta,
+                                    uiState.myWhyReasons.size
+                                ),
+                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
+                                color = TextPrimary
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            contentDescription = stringResource(R.string.my_why_manage_cd),
+                            tint = TextSecondary
+                        )
+                    }
+                }
+            }
+
             GlassCard {
                 Row(
                     verticalAlignment = Alignment.Top,
@@ -555,50 +693,13 @@ fun HomeScreen(
 
     // RESET CONFIRMATION DIALOG
     if (showResetDialog) {
-        AlertDialog(
-            onDismissRequest = { showResetDialog = false },
-            containerColor = palette.surfaceCardElevated,
-            titleContentColor = TextPrimary,
-            textContentColor = TextSecondary,
-            title = {
-                Text(
-                    text = "Reset Your Streak?",
-                    style = MaterialTheme.typography.titleLarge
-                )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(
-                        text = "Your current ${uiState.elapsed.days}d ${uiState.elapsed.hours}h streak will be saved to Story history, and the timer will restart from zero.",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    OutlinedTextField(
-                        value = resetReasonNote,
-                        onValueChange = { resetReasonNote = it },
-                        label = { Text("Trigger / Reflection (optional)") },
-                        placeholder = { Text("What happened? What will you do next time?") },
-                        maxLines = 3,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onResetStreak(resetReasonNote)
-                        resetReasonNote = ""
-                        showResetDialog = false
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = DangerCrimson),
-                    modifier = Modifier.testTag("confirm_reset_button")
-                ) {
-                    Text("Confirm Reset", color = Color.White)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showResetDialog = false }) {
-                    Text("Stay Strong", color = TextPrimary)
-                }
+        ResetStreakConfirmationDialog(
+            elapsed = uiState.elapsed,
+            myWhyReasons = uiState.myWhyReasons,
+            onDismiss = { showResetDialog = false },
+            onConfirmReset = { note ->
+                onResetStreak(note)
+                showResetDialog = false
             }
         )
     }

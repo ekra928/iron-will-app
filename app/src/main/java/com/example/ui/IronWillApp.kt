@@ -79,8 +79,10 @@ import com.example.ui.screens.CalendarHeatmapScreen
 import com.example.ui.screens.DisciplineLevelsScreen
 import com.example.ui.screens.GoalScreen
 import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.MyWhyScreen
 import com.example.ui.screens.ProgressReportScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.SosScreen
 import com.example.ui.screens.StoryScreen
 import com.example.ui.theme.IronWillTheme
 import com.example.ui.theme.LocalAppPalette
@@ -96,6 +98,8 @@ object Routes {
     const val DISCIPLINE_LEVELS = "discipline_levels"
     const val CALENDAR_HEATMAP = "calendar_heatmap"
     const val PROGRESS_REPORT = "progress_report"
+    const val SOS = "sos"
+    const val MY_WHY = "my_why"
 }
 
 private data class NavTab(
@@ -154,7 +158,9 @@ fun IronWillApp(viewModel: IronWillViewModel) {
         val showChrome = currentDestination?.route !in setOf(
             Routes.DISCIPLINE_LEVELS,
             Routes.CALENDAR_HEATMAP,
-            Routes.PROGRESS_REPORT
+            Routes.PROGRESS_REPORT,
+            Routes.SOS,
+            Routes.MY_WHY
         )
 
         fun navigateToTab(route: String) {
@@ -324,6 +330,16 @@ fun IronWillApp(viewModel: IronWillViewModel) {
                                                 launchSingleTop = true
                                             }
                                         },
+                                        onOpenSos = {
+                                            navController.navigate(Routes.SOS) {
+                                                launchSingleTop = true
+                                            }
+                                        },
+                                        onOpenMyWhy = {
+                                            navController.navigate(Routes.MY_WHY) {
+                                                launchSingleTop = true
+                                            }
+                                        },
                                         onResetStreak = { note -> viewModel.resetStreak(note) },
                                         onCustomizeBadge = { label, iconId ->
                                             viewModel.setBadge(label, iconId)
@@ -365,11 +381,8 @@ fun IronWillApp(viewModel: IronWillViewModel) {
                                         onDeleteStreakRecord = { id ->
                                             viewModel.deleteStreakRecord(id)
                                         },
-                                        onVerifyPinDetailed = { pin ->
-                                            viewModel.verifyAndUnlockJournalPinDetailed(pin)
-                                        },
-                                        onBiometricUnlocked = { viewModel.markJournalBiometricUnlocked() },
-                                        onForgotPinEraseJournal = { viewModel.resetForgottenJournalLock() },
+                                        onBiometricUnlocked = { viewModel.markDeviceUnlocked() },
+                                        onExternalPromptLaunched = { viewModel.markExternalFlowLaunched() },
                                         onLockNow = { viewModel.lockJournalManually() },
                                         onTouchSession = { viewModel.touchJournalSession() },
                                         onOpenCalendar = {
@@ -379,6 +392,11 @@ fun IronWillApp(viewModel: IronWillViewModel) {
                                         },
                                         onOpenReports = {
                                             navController.navigate(Routes.PROGRESS_REPORT) {
+                                                launchSingleTop = true
+                                            }
+                                        },
+                                        onOpenMyWhy = {
+                                            navController.navigate(Routes.MY_WHY) {
                                                 launchSingleTop = true
                                             }
                                         },
@@ -408,29 +426,20 @@ fun IronWillApp(viewModel: IronWillViewModel) {
                                         onSendTestNotification = {
                                             viewModel.sendTestNotification()
                                         },
-                                        onEnableJournalLock = { pin ->
-                                            viewModel.enableJournalLockWithPin(pin)
-                                        },
-                                        onUpdateJournalPin = { pin ->
-                                            viewModel.updateJournalPin(pin)
-                                        },
-                                        onDisableJournalLock = {
-                                            viewModel.disableJournalLock()
-                                        },
-                                        onSetJournalBiometric = { enabled ->
-                                            viewModel.setJournalBiometricEnabled(enabled)
+                                        onSetDeviceLockEnabled = { enabled ->
+                                            viewModel.setDeviceLockEnabled(enabled)
                                         },
                                         onSetJournalLockTimeout = { minutes ->
                                             viewModel.setJournalLockTimeoutMinutes(minutes)
+                                        },
+                                        onSetReduceMotion = { enabled ->
+                                            viewModel.setReduceMotion(enabled)
                                         },
                                         onExportBackup = { viewModel.exportBackupDetails() },
                                         onPrepareBackupPreview = { json -> viewModel.prepareBackupPreview(json) },
                                         onImportBackup = { json -> viewModel.importBackupJson(json) },
                                         onResetAllData = { viewModel.resetAllData() },
-                                        onVerifyPinDetailed = { pin ->
-                                            viewModel.verifyAndUnlockJournalPinDetailed(pin)
-                                        },
-                                        onBiometricUnlocked = { viewModel.markJournalBiometricUnlocked() },
+                                        onDeviceUnlocked = { viewModel.markDeviceUnlocked() },
                                         onExternalPickerLaunched = { viewModel.markExternalFlowLaunched() },
                                         onShowMessage = { msg -> viewModel.showMessage(msg) },
                                         resumeTick = resumeTick
@@ -456,6 +465,38 @@ fun IronWillApp(viewModel: IronWillViewModel) {
                                         uiState = uiState,
                                         onBack = { navController.popBackStack() },
                                         onShowMessage = { msg -> viewModel.showMessage(msg) }
+                                    )
+                                }
+
+                                composable(Routes.SOS) {
+                                    SosScreen(
+                                        uiState = uiState,
+                                        onClose = { navController.popBackStack() },
+                                        onResetStreak = { note -> viewModel.resetStreak(note) },
+                                        onAddAction = { action -> viewModel.addSosAction(action) },
+                                        onUpdateAction = { index, text ->
+                                            viewModel.updateSosAction(index, text)
+                                        },
+                                        onDeleteAction = { index -> viewModel.deleteSosAction(index) }
+                                    )
+                                }
+
+                                composable(Routes.MY_WHY) {
+                                    MyWhyScreen(
+                                        uiState = uiState,
+                                        onBack = { navController.popBackStack() },
+                                        onAddReason = { text, emoji ->
+                                            viewModel.addMyWhyReason(text, emoji)
+                                        },
+                                        onUpdateReason = { reason ->
+                                            viewModel.updateMyWhyReason(reason)
+                                        },
+                                        onDeleteReason = { id ->
+                                            viewModel.deleteMyWhyReason(id)
+                                        },
+                                        onMoveReason = { id, moveUp ->
+                                            viewModel.moveMyWhyReason(id, moveUp)
+                                        }
                                     )
                                 }
                             }

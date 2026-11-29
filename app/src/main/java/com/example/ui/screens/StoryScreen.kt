@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Assessment
 import androidx.compose.material.icons.rounded.AutoStories
@@ -27,6 +28,7 @@ import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material3.AlertDialog
@@ -55,17 +57,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.data.local.JournalEntryEntity
 import com.example.data.local.StreakRecordEntity
 import com.example.domain.DisciplineCatalog
 import com.example.security.JournalCryptoManager
 import com.example.ui.IronWillUiState
-import com.example.ui.PinCheckOutcome
+import com.example.ui.components.DeviceLockGate
 import com.example.ui.components.GlassCard
-import com.example.ui.components.JournalLockGate
 import com.example.ui.theme.LocalAppPalette
 import com.example.ui.theme.SuccessEmerald
 import com.example.ui.theme.TextPrimary
@@ -79,13 +83,13 @@ fun StoryScreen(
     onUpdateJournalEntry: (JournalEntryEntity) -> Unit,
     onDeleteJournalEntry: (Long) -> Unit,
     onDeleteStreakRecord: (Long) -> Unit,
-    onVerifyPinDetailed: suspend (String) -> PinCheckOutcome,
     onBiometricUnlocked: () -> Unit,
-    onForgotPinEraseJournal: () -> Unit,
+    onExternalPromptLaunched: () -> Unit = {},
     onLockNow: () -> Unit,
     onTouchSession: () -> Unit = {},
     onOpenCalendar: () -> Unit,
     onOpenReports: () -> Unit,
+    onOpenMyWhy: () -> Unit,
     onShowMessage: (String) -> Unit,
     resumeTick: Int = 0,
     modifier: Modifier = Modifier
@@ -109,7 +113,7 @@ fun StoryScreen(
         }
     }
 
-    val journalLocked = uiState.settings.journalLockEnabled && !uiState.isJournalUnlocked
+    val journalLocked = uiState.settings.deviceLockEnabled && !uiState.isJournalUnlocked
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -165,7 +169,7 @@ fun StoryScreen(
                             tint = palette.secondaryAccent
                         )
                     }
-                    if (uiState.settings.journalLockEnabled && uiState.isJournalUnlocked) {
+                    if (uiState.settings.deviceLockEnabled && uiState.isJournalUnlocked) {
                         IconButton(
                             onClick = onLockNow,
                             modifier = Modifier
@@ -194,6 +198,49 @@ fun StoryScreen(
                         "Best Streak",
                         DisciplineCatalog.formatDurationReadable(uiState.bestStreakMillis),
                         Modifier.weight(1.2f)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Quick link to My Why reasons
+            Surface(
+                onClick = onOpenMyWhy,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .minimumInteractiveComponentSize()
+                    .testTag("story_my_why_button"),
+                shape = RoundedCornerShape(14.dp),
+                color = palette.surfaceCard,
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Favorite,
+                            contentDescription = stringResource(R.string.my_why_story_button_cd),
+                            tint = palette.secondaryAccent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "${stringResource(R.string.my_why_story_button)} (${uiState.myWhyReasons.size}/10)",
+                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp),
+                            color = TextPrimary
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = TextSecondary
                     )
                 }
             }
@@ -229,12 +276,9 @@ fun StoryScreen(
 
             if (selectedSection == 0) {
                 if (journalLocked) {
-                    JournalLockGate(
-                        biometricEnabled = uiState.settings.journalBiometricEnabled,
-                        pinLockoutRemainingSeconds = uiState.pinLockoutRemainingSeconds,
-                        onVerifyPinDetailed = onVerifyPinDetailed,
-                        onBiometricUnlocked = onBiometricUnlocked,
-                        onForgotPinEraseJournal = onForgotPinEraseJournal,
+                    DeviceLockGate(
+                        onDeviceUnlocked = onBiometricUnlocked,
+                        onExternalPromptLaunched = onExternalPromptLaunched,
                         resumeTick = resumeTick,
                         modifier = Modifier
                             .fillMaxWidth()

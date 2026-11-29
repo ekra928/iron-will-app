@@ -44,3 +44,12 @@ data class DailyScoreEntity(
     val goalPoints: Int,
     val updatedAtMillis: Long = System.currentTimeMillis()
 )
+
+@Entity(tableName = "my_why_reasons")
+data class MyWhyEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val text: String,
+    val emoji: String = "",
+    val sortOrder: Int = 0,
+    val createdAtMillis: Long = System.currentTimeMillis()
+)

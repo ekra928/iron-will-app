@@ -75,19 +75,20 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `biometric prompt falls back cleanly to PIN when context is not an Activity`() {
+    fun `device lock reports available by default on sdk 36 and fails cleanly on non-activity context`() {
         val appContext = ApplicationProvider.getApplicationContext<Context>()
-        assertTrue(JournalLockManager.isBiometricAvailable(appContext))
+        assertTrue(JournalLockManager.isDeviceLockAvailable(appContext))
 
-        var fellBackToPin = false
-        val signal = JournalLockManager.showBiometricPrompt(
+        var errorReported: String? = null
+        val signal = JournalLockManager.showDeviceLockPrompt(
             context = appContext,
+            title = "Unlock",
+            subtitle = "Test",
             onSuccess = {},
-            onFallbackToPin = { fellBackToPin = true },
-            onError = {}
+            onCanceledOrUnavailable = { errorReported = it }
         )
         assertNull(signal)
-        assertTrue(fellBackToPin)
+        assertNotNull(errorReported)
     }
 
     @Test
@@ -107,6 +108,7 @@ class ExampleRobolectricTest {
                 journalDao = db.journalDao(),
                 goalDao = db.goalDao(),
                 dailyScoreDao = db.dailyScoreDao(),
+                myWhyDao = db.myWhyDao(),
                 preferences = prefs,
                 journalCrypto = crypto,
                 runInTransaction = { block -> db.withTransaction { block() } }

@@ -14,6 +14,8 @@ import com.example.data.local.GoalDao
 import com.example.data.local.GoalMilestoneEntity
 import com.example.data.local.JournalDao
 import com.example.data.local.JournalEntryEntity
+import com.example.data.local.MyWhyDao
+import com.example.data.local.MyWhyEntity
 import com.example.data.local.StreakRecordDao
 import com.example.data.local.StreakRecordEntity
 import com.example.data.preferences.SettingsStore
@@ -109,39 +111,20 @@ class BackupAndMigrationTest {
             state.value = state.value.copy(goalNotifiedDays = days)
         }
 
-        override suspend fun setJournalLock(enabled: Boolean, encryptedPinPayload: String?) {
-            state.value = state.value.copy(
-                journalLockEnabled = enabled,
-                journalPinEncrypted = encryptedPinPayload ?: state.value.journalPinEncrypted
-            )
-        }
-
-        override suspend fun setJournalBiometricEnabled(enabled: Boolean) {
-            state.value = state.value.copy(journalBiometricEnabled = enabled)
+        override suspend fun setDeviceLockEnabled(enabled: Boolean) {
+            state.value = state.value.copy(deviceLockEnabled = enabled)
         }
 
         override suspend fun setJournalLockTimeoutMinutes(minutes: Int) {
             state.value = state.value.copy(journalLockTimeoutMinutes = minutes)
         }
 
-        override suspend fun setPinLockoutState(
-            failedAttempts: Int,
-            lockoutStage: Int,
-            lockoutUntilElapsedMillis: Long,
-            lockoutSetAtElapsedMillis: Long,
-            lockoutBootCount: Int
-        ) {
-            state.value = state.value.copy(
-                pinFailedAttempts = failedAttempts,
-                pinLockoutStage = lockoutStage,
-                pinLockoutUntilElapsedMillis = lockoutUntilElapsedMillis,
-                pinLockoutSetAtElapsedMillis = lockoutSetAtElapsedMillis,
-                pinLockoutBootCount = lockoutBootCount
-            )
+        override suspend fun setReduceMotion(enabled: Boolean) {
+            state.value = state.value.copy(reduceMotion = enabled)
         }
 
-        override suspend fun clearPinLockoutState() {
-            setPinLockoutState(0, 0, 0L, 0L, -1)
+        override suspend fun setSosActions(actions: List<String>) {
+            state.value = state.value.copy(sosActions = actions)
         }
 
         override suspend fun restoreSettings(settings: UserSettings) {
@@ -227,19 +210,48 @@ class BackupAndMigrationTest {
         }
     }
 
+    private class FakeMyWhyDao(initial: List<MyWhyEntity> = emptyList()) : MyWhyDao {
+        val items = MutableStateFlow(initial)
+        override fun getAllReasons(): Flow<List<MyWhyEntity>> = items
+        override suspend fun getAllReasonsSnapshot(): List<MyWhyEntity> = items.value
+        override suspend fun getReasonCount(): Int = items.value.size
+        override suspend fun insertReason(reason: MyWhyEntity) {
+            val nextId = if (reason.id == 0L) (items.value.maxOfOrNull { it.id } ?: 0L) + 1L else reason.id
+            items.value = items.value + reason.copy(id = nextId)
+        }
+        override suspend fun insertReasons(reasons: List<MyWhyEntity>) {
+            reasons.forEach { insertReason(it) }
+        }
+        override suspend fun updateReason(reason: MyWhyEntity) {
+            items.value = items.value.map { if (it.id == reason.id) reason else it }
+        }
+        override suspend fun updateReasons(reasons: List<MyWhyEntity>) {
+            val byId = reasons.associateBy { it.id }
+            items.value = items.value.map { byId[it.id] ?: it }.sortedWith(compareBy({ it.sortOrder }, { it.id }))
+        }
+        override suspend fun deleteReasonById(id: Long) {
+            items.value = items.value.filterNot { it.id == id }
+        }
+        override suspend fun deleteAllReasons() {
+            items.value = emptyList()
+        }
+    }
+
     private fun buildTransactionalRepository(
         settingsStore: FakeSettingsStore,
         streakDao: FakeStreakDao,
         journalDao: FakeJournalDao,
         goalDao: FakeGoalDao,
         scoreDao: FakeDailyScoreDao,
-        crypto: JournalCryptoManager
+        crypto: JournalCryptoManager,
+        myWhyDao: FakeMyWhyDao = FakeMyWhyDao()
     ): IronWillRepository {
         return IronWillRepository(
             streakRecordDao = streakDao,
             journalDao = journalDao,
             goalDao = goalDao,
             dailyScoreDao = scoreDao,
+            myWhyDao = myWhyDao,
             preferences = settingsStore,
             journalCrypto = crypto,
             runInTransaction = { block ->
@@ -247,6 +259,7 @@ class BackupAndMigrationTest {
                 val savedJournals = journalDao.items.value
                 val savedGoals = goalDao.items.value
                 val savedScores = scoreDao.items.value
+                val savedReasons = myWhyDao.items.value
                 try {
                     block()
                 } catch (t: Throwable) {
@@ -254,6 +267,7 @@ class BackupAndMigrationTest {
                     journalDao.items.value = savedJournals
                     goalDao.items.value = savedGoals
                     scoreDao.items.value = savedScores
+                    myWhyDao.items.value = savedReasons
                     throw t
                 }
             }
@@ -314,7 +328,12 @@ class BackupAndMigrationTest {
             )
         )
         val repoA = buildTransactionalRepository(
-            sourceSettings,
+            FakeSettingsStore(
+                sourceSettings.getSnapshot().copy(
+                    reduceMotion = true,
+                    sosActions = listOf("Cold shower", "Sprint stairs")
+                )
+            ),
             FakeStreakDao(
                 listOf(
                     StreakRecordEntity(1L, 1_699_000_000_000L, 1_699_500_000_000L, 500_000_000L, "Beginner", "Late night")
@@ -343,20 +362,24 @@ class BackupAndMigrationTest {
                     DailyScoreEntity("2025-01-15", 85, 45, 25, 15, 1_700_060_000_000L)
                 )
             ),
-            cryptoA
+            cryptoA,
+            FakeMyWhyDao(
+                listOf(
+                    MyWhyEntity(1L, "Clear mind for my family", "🛡️", sortOrder = 0, createdAtMillis = 1_700_010_000_000L)
+                )
+            )
         )
 
         val exportedJson = repoA.exportBackupJson()
         assertTrue(exportedJson.contains("Day 5 Focus"))
+        assertTrue(exportedJson.contains("Clear mind for my family"))
 
-        // Import into a second device/repository with its own Keystore key and existing PIN lock
+        // Import into a second device/repository with its own Keystore key and existing Device Lock
         val cryptoB = JournalCryptoManager(InMemoryAesKeyProvider())
         val targetSettings = FakeSettingsStore(
             UserSettings(
                 streakStartTimestampMillis = 1_700_500_000_000L,
-                journalLockEnabled = true,
-                journalPinEncrypted = "existing-device-pin-payload",
-                journalBiometricEnabled = true,
+                deviceLockEnabled = true,
                 journalLockTimeoutMinutes = 5
             )
         )
@@ -372,12 +395,15 @@ class BackupAndMigrationTest {
 
         val importResult = repoB.importBackupJson(exportedJson)
         assertTrue(importResult.isSuccess)
+        assertEquals(1, importResult.getOrThrow().myWhyCount)
 
         val restoredSettings = repoB.userSettings.first()
         assertEquals("royal_amethyst", restoredSettings.selectedThemeId)
         assertEquals(90, restoredSettings.activeGoalDays)
-        assertTrue(restoredSettings.journalLockEnabled)
-        assertEquals("existing-device-pin-payload", restoredSettings.journalPinEncrypted)
+        assertTrue(restoredSettings.deviceLockEnabled)
+        assertEquals(5, restoredSettings.journalLockTimeoutMinutes)
+        assertTrue(restoredSettings.reduceMotion)
+        assertEquals(listOf("Cold shower", "Sprint stairs"), restoredSettings.sosActions)
 
         // Imported journal must be re-encrypted at rest and readable through repository flow
         assertTrue(cryptoB.isEncrypted(targetJournalDao.getAllEntriesSnapshot().single().content))
@@ -385,6 +411,9 @@ class BackupAndMigrationTest {
         assertEquals("Day 5 Focus", restoredJournal.title)
         assertEquals("Avoided triggers all evening.", restoredJournal.content)
         assertEquals(85, repoB.dailyScores.first().single().score)
+        val restoredMyWhy = repoB.myWhyReasons.first().single()
+        assertEquals("Clear mind for my family", restoredMyWhy.text)
+        assertEquals("🛡️", restoredMyWhy.emoji)
     }
 
     @Test
@@ -694,50 +723,117 @@ class BackupAndMigrationTest {
     }
 
     @Test
-    fun resetForgottenJournalLock_erasesOnlyJournalAndLockWhilePreservingStreakGoalsAndTheme() = runTest {
+    fun roomMigration2To3_createsMyWhyTableWithoutDroppingExistingTables() {
+        val executedSql = mutableListOf<String>()
+        val recordingDb = object : SupportSQLiteDatabase {
+            override var version: Int = 2
+            override val maximumSize: Long = 0L
+            override var pageSize: Long = 4096L
+            override val isReadOnly: Boolean = false
+            override val isOpen: Boolean = true
+            override val path: String? = null
+            override val isWriteAheadLoggingEnabled: Boolean = false
+            override val isDatabaseIntegrityOk: Boolean = true
+            override val attachedDbs: List<Pair<String, String>>? = null
+            override fun setMaximumSize(numBytes: Long): Long = numBytes
+            override fun needUpgrade(newVersion: Int): Boolean = newVersion > 2
+            override fun setLocale(locale: Locale) {}
+            override fun setMaxSqlCacheSize(cacheSize: Int) {}
+            override fun setForeignKeyConstraintsEnabled(enabled: Boolean) {}
+            override fun enableWriteAheadLogging(): Boolean = false
+            override fun disableWriteAheadLogging() {}
+            override fun beginTransaction() {}
+            override fun beginTransactionNonExclusive() {}
+            override fun beginTransactionWithListener(transactionListener: android.database.sqlite.SQLiteTransactionListener) {}
+            override fun beginTransactionWithListenerNonExclusive(transactionListener: android.database.sqlite.SQLiteTransactionListener) {}
+            override fun endTransaction() {}
+            override fun setTransactionSuccessful() {}
+            override fun inTransaction(): Boolean = false
+            override val isDbLockedByCurrentThread: Boolean = false
+            override fun yieldIfContendedSafely(): Boolean = false
+            override fun yieldIfContendedSafely(sleepAfterYieldDelayMillis: Long): Boolean = false
+            override fun compileStatement(sql: String): SupportSQLiteStatement = throw UnsupportedOperationException()
+            override fun query(query: String): Cursor = throw UnsupportedOperationException()
+            override fun query(query: String, bindArgs: Array<out Any?>): Cursor = throw UnsupportedOperationException()
+            override fun query(query: SupportSQLiteQuery): Cursor = throw UnsupportedOperationException()
+            override fun query(query: SupportSQLiteQuery, cancellationSignal: CancellationSignal?): Cursor =
+                throw UnsupportedOperationException()
+            override fun insert(table: String, conflictAlgorithm: Int, values: ContentValues): Long = 0L
+            override fun delete(table: String, whereClause: String?, whereArgs: Array<out Any?>?): Int = 0
+            override fun update(
+                table: String,
+                conflictAlgorithm: Int,
+                values: ContentValues,
+                whereClause: String?,
+                whereArgs: Array<out Any?>?
+            ): Int = 0
+            override fun execSQL(sql: String) {
+                executedSql.add(sql)
+            }
+            override fun execSQL(sql: String, bindArgs: Array<out Any?>) {
+                executedSql.add(sql)
+            }
+            override fun close() {}
+        }
+
+        AppDatabase.MIGRATION_2_3.migrate(recordingDb)
+        AppDatabase.MIGRATION_2_3.migrate(recordingDb)
+
+        assertEquals(2, AppDatabase.MIGRATION_2_3.startVersion)
+        assertEquals(3, AppDatabase.MIGRATION_2_3.endVersion)
+        assertEquals(2, executedSql.size)
+
+        val ddl = executedSql.first()
+        assertTrue(ddl.contains("CREATE TABLE IF NOT EXISTS `my_why_reasons`"))
+        assertTrue(ddl.contains("`text` TEXT NOT NULL"))
+        assertTrue(ddl.contains("`emoji` TEXT NOT NULL"))
+        assertTrue(ddl.contains("`sortOrder` INTEGER NOT NULL"))
+        assertTrue(ddl.contains("`createdAtMillis` INTEGER NOT NULL"))
+        assertFalse(ddl.uppercase(Locale.US).contains("DROP TABLE"))
+    }
+
+    @Test
+    fun backupImport_acceptsLegacyV1AndV2PayloadsCleanly() = runTest {
         val crypto = JournalCryptoManager(InMemoryAesKeyProvider())
-        val settingsStore = FakeSettingsStore(
-            UserSettings(
-                streakStartTimestampMillis = 1_700_000_000_000L,
-                bestStreakMillis = 900_000_000L,
-                selectedThemeId = "royal_amethyst",
-                journalLockEnabled = true,
-                journalPinEncrypted = "encrypted-pin",
-                pinFailedAttempts = 3,
-                pinLockoutStage = 1,
-                pinLockoutUntilElapsedMillis = 99_999L,
-                pinLockoutSetAtElapsedMillis = 69_999L,
-                pinLockoutBootCount = 4
-            )
+        val repo = buildTransactionalRepository(
+            FakeSettingsStore(UserSettings(streakStartTimestampMillis = 1_700_000_000_000L)),
+            FakeStreakDao(),
+            FakeJournalDao(),
+            FakeGoalDao(),
+            FakeDailyScoreDao(),
+            crypto
         )
-        val streakDao = FakeStreakDao(
-            listOf(StreakRecordEntity(1L, 1_699_000_000_000L, 1_699_500_000_000L, 500_000_000L, "Beginner"))
-        )
-        val journalDao = FakeJournalDao(
-            listOf(
-                JournalEntryEntity(1L, crypto.encrypt("Private"), crypto.encrypt("Secret body"), "Note", "Focused", 5, 1_700_010_000_000L)
-            )
-        )
-        val goalDao = FakeGoalDao(listOf(GoalMilestoneEntity(1L, 30, "30-Day Mastery", "Stay strong")))
-        val scoreDao = FakeDailyScoreDao(listOf(DailyScoreEntity("2025-01-15", 80, 40, 25, 15, 1_700_010_000_000L)))
 
-        val repo = buildTransactionalRepository(settingsStore, streakDao, journalDao, goalDao, scoreDao, crypto)
-        repo.resetForgottenJournalLock()
+        val legacyV1Json = """
+            {
+              "app": "IronWillNoRelapse",
+              "version": 1,
+              "settings": {
+                "streakStartTimestampMillis": 1699000000000,
+                "bestStreakMillis": 86400000,
+                "customQuote": "Legacy Quote"
+              },
+              "journalEntries": [
+                {
+                  "title": "Old V1 Note",
+                  "content": "Imported from v1 backup",
+                  "category": "Note",
+                  "mood": "Calm",
+                  "streakDaysAtTime": 1,
+                  "createdAtMillis": 1699050000000
+                }
+              ]
+            }
+        """.trimIndent()
 
-        assertTrue(journalDao.getAllEntriesSnapshot().isEmpty())
-        val updatedSettings = repo.userSettings.first()
-        assertFalse(updatedSettings.journalLockEnabled)
-        assertEquals("", updatedSettings.journalPinEncrypted)
-        assertEquals(0, updatedSettings.pinFailedAttempts)
-        assertEquals(0, updatedSettings.pinLockoutStage)
-        assertEquals(0L, updatedSettings.pinLockoutUntilElapsedMillis)
-
-        // Streak, history, goals, daily scores, and theme must remain intact
-        assertEquals(1_700_000_000_000L, updatedSettings.streakStartTimestampMillis)
-        assertEquals("royal_amethyst", updatedSettings.selectedThemeId)
-        assertEquals(1, streakDao.getAllRecordsSnapshot().size)
-        assertEquals(1, goalDao.getAllGoalsSnapshot().size)
-        assertEquals(1, scoreDao.getAllScoresSnapshot().size)
+        val v1Result = repo.importBackupJson(legacyV1Json)
+        assertTrue(v1Result.isSuccess)
+        assertEquals(0, v1Result.getOrThrow().myWhyCount)
+        assertEquals("Legacy Quote", repo.userSettings.first().customQuote)
+        assertEquals(UserSettings.DEFAULT_SOS_ACTIONS, repo.userSettings.first().sosActions)
+        assertFalse(repo.userSettings.first().reduceMotion)
+        assertTrue(repo.myWhyReasons.first().isEmpty())
+        assertEquals("Old V1 Note", repo.journalEntries.first().single().title)
     }
 
     @Test

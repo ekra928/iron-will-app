@@ -1,16 +1,22 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.app.Activity
 import android.os.Build
+import android.os.CancellationSignal
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -32,7 +38,6 @@ import androidx.compose.material.icons.rounded.AccessTime
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.FormatQuote
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Key
@@ -40,6 +45,7 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PrivacyTip
 import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.AlertDialog
@@ -51,6 +57,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SelectableDates
@@ -64,7 +71,10 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -78,17 +88,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.data.repository.ExportBackupResult
 import com.example.data.repository.ImportBackupSummary
 import com.example.domain.DisciplineCatalog
 import com.example.notifications.NotificationHelper
 import com.example.security.JournalLockManager
 import com.example.ui.IronWillUiState
-import com.example.ui.PinCheckOutcome
 import com.example.ui.components.GlassCard
-import com.example.ui.components.SetJournalPinDialog
-import com.example.ui.components.VerifyJournalPinDialog
 import com.example.ui.theme.DangerCrimson
 import com.example.ui.theme.LocalAppPalette
 import com.example.ui.theme.TextPrimary
@@ -102,17 +112,17 @@ import java.time.ZoneOffset
 import java.util.Locale
 import kotlin.math.min
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private enum class PendingSensitiveAction {
+private enum class PendingDevicePromptAction {
+    ENABLE_LOCK,
     DISABLE_LOCK,
-    CHANGE_PIN,
-    EXPORT_BACKUP,
-    RESET_ALL
+    EXPORT_BACKUP
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     uiState: IronWillUiState,
@@ -122,17 +132,14 @@ fun SettingsScreen(
     onUpdateStartDate: (Long) -> Unit,
     onSetReminder: (Boolean, Int, Int) -> Unit,
     onSendTestNotification: () -> Unit,
-    onEnableJournalLock: (String) -> Unit,
-    onUpdateJournalPin: (String) -> Unit,
-    onDisableJournalLock: () -> Unit,
-    onSetJournalBiometric: (Boolean) -> Unit,
+    onSetDeviceLockEnabled: (Boolean) -> Unit,
     onSetJournalLockTimeout: (Int) -> Unit,
+    onSetReduceMotion: (Boolean) -> Unit,
     onExportBackup: suspend () -> ExportBackupResult,
     onPrepareBackupPreview: suspend (String) -> Result<ImportBackupSummary>,
     onImportBackup: (String) -> Unit,
     onResetAllData: () -> Unit,
-    onVerifyPinDetailed: suspend (String) -> PinCheckOutcome,
-    onBiometricUnlocked: () -> Unit,
+    onDeviceUnlocked: () -> Unit,
     onExternalPickerLaunched: () -> Unit = {},
     onShowMessage: (String) -> Unit,
     resumeTick: Int = 0,
@@ -141,7 +148,9 @@ fun SettingsScreen(
     val palette = LocalAppPalette.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val biometricSupported = remember(context, resumeTick) { JournalLockManager.isBiometricAvailable(context) }
+    val deviceLockAvailable = remember(context, resumeTick) {
+        JournalLockManager.isDeviceLockAvailable(context)
+    }
 
     var showQuoteDialog by rememberSaveable { mutableStateOf(false) }
     var showBadgeDialog by rememberSaveable { mutableStateOf(false) }
@@ -150,15 +159,21 @@ fun SettingsScreen(
     var showStartTimePicker by rememberSaveable { mutableStateOf(false) }
     var pendingStartTimestampConfirm by rememberSaveable { mutableStateOf<Long?>(null) }
     var showReminderTimePicker by rememberSaveable { mutableStateOf(false) }
-    var showSetupPinDialog by rememberSaveable { mutableStateOf(false) }
-    var showChangePinDialog by rememberSaveable { mutableStateOf(false) }
     var showResetAllDialog by rememberSaveable { mutableStateOf(false) }
     var pendingRestorePreview by remember { mutableStateOf<Pair<String, ImportBackupSummary>?>(null) }
     var showRecoveryGuideDialog by rememberSaveable { mutableStateOf(false) }
     var showPrivacyDialog by rememberSaveable { mutableStateOf(false) }
     var showAboutDialog by rememberSaveable { mutableStateOf(false) }
-    var pendingSensitiveAction by rememberSaveable { mutableStateOf<PendingSensitiveAction?>(null) }
     var showPartialExportWarning by rememberSaveable { mutableStateOf(false) }
+    var pendingPromptAction by remember { mutableStateOf<PendingDevicePromptAction?>(null) }
+    var activePromptSignal by remember { mutableStateOf<CancellationSignal?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            activePromptSignal?.cancel()
+            activePromptSignal = null
+        }
+    }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -248,6 +263,60 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+
+    fun handleVerifiedPromptAction(action: PendingDevicePromptAction?) {
+        when (action) {
+            PendingDevicePromptAction.ENABLE_LOCK -> onSetDeviceLockEnabled(true)
+            PendingDevicePromptAction.DISABLE_LOCK -> onSetDeviceLockEnabled(false)
+            PendingDevicePromptAction.EXPORT_BACKUP -> {
+                onDeviceUnlocked()
+                if (uiState.unrecoverableJournalCount > 0) {
+                    showPartialExportWarning = true
+                } else {
+                    onExternalPickerLaunched()
+                    exportLauncher.launch("iron_will_backup.json")
+                }
+            }
+            null -> Unit
+        }
+    }
+
+    val legacyCredentialLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val action = pendingPromptAction
+        pendingPromptAction = null
+        if (result.resultCode == Activity.RESULT_OK) {
+            handleVerifiedPromptAction(action)
+        } else {
+            onShowMessage(context.getString(R.string.device_lock_unavailable_error))
+        }
+    }
+
+    fun launchDeviceVerification(action: PendingDevicePromptAction, subtitle: String) {
+        pendingPromptAction = action
+        activePromptSignal?.cancel()
+        onExternalPickerLaunched()
+        activePromptSignal = JournalLockManager.showDeviceLockPrompt(
+            context = context,
+            title = context.getString(R.string.device_lock_prompt_title),
+            subtitle = subtitle,
+            onSuccess = {
+                val resolvedAction = pendingPromptAction
+                pendingPromptAction = null
+                handleVerifiedPromptAction(resolvedAction)
+            },
+            onCanceledOrUnavailable = { err ->
+                pendingPromptAction = null
+                if (!err.isNullOrBlank()) {
+                    onShowMessage(err)
+                }
+            },
+            onLaunchLegacyCredentialIntent = { intent ->
+                legacyCredentialLauncher.launch(intent)
+            }
+        )
     }
 
     Column(
@@ -371,6 +440,46 @@ fun SettingsScreen(
                         onClick = { showStartDatePicker = true },
                         testTag = "settings_start_date_row"
                     )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Tune,
+                                contentDescription = null,
+                                tint = palette.secondaryAccent
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column {
+                                Text(
+                                    text = stringResource(R.string.reduce_motion_title),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = TextPrimary
+                                )
+                                Text(
+                                    text = stringResource(R.string.reduce_motion_subtitle),
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
+                                    color = TextSecondary
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = uiState.settings.reduceMotion,
+                            onCheckedChange = { onSetReduceMotion(it) },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = palette.primaryAccent
+                            ),
+                            modifier = Modifier.testTag("settings_reduce_motion_switch")
+                        )
+                    }
                 }
             }
 
@@ -476,11 +585,11 @@ fun SettingsScreen(
                 }
             }
 
-            // 3B. PRIVATE JOURNAL LOCK
+            // 3B. DEVICE LOCK & PRIVACY
             item {
                 GlassCard {
                     Text(
-                        text = "Private Journal Lock",
+                        text = stringResource(R.string.device_lock_section_title),
                         style = MaterialTheme.typography.titleMedium,
                         color = TextPrimary
                     )
@@ -504,91 +613,47 @@ fun SettingsScreen(
                             Spacer(modifier = Modifier.width(12.dp))
                             Column {
                                 Text(
-                                    text = "Lock Journal Entries",
+                                    text = stringResource(R.string.device_lock_title),
                                     style = MaterialTheme.typography.titleMedium,
                                     color = TextPrimary
                                 )
                                 Text(
-                                    text = "Protect private Story entries with a PIN & biometrics",
-                                    style = MaterialTheme.typography.bodyMedium,
+                                    text = if (deviceLockAvailable) {
+                                        stringResource(R.string.device_lock_subtitle_enabled)
+                                    } else {
+                                        stringResource(R.string.device_lock_subtitle_unavailable)
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
                                     color = TextSecondary
                                 )
                             }
                         }
                         Switch(
-                            checked = uiState.settings.journalLockEnabled,
+                            checked = deviceLockAvailable && uiState.settings.deviceLockEnabled,
+                            enabled = deviceLockAvailable,
                             onCheckedChange = { wantEnable ->
-                                if (wantEnable) {
-                                    showSetupPinDialog = true
+                                val action = if (wantEnable) {
+                                    PendingDevicePromptAction.ENABLE_LOCK
                                 } else {
-                                    pendingSensitiveAction = PendingSensitiveAction.DISABLE_LOCK
+                                    PendingDevicePromptAction.DISABLE_LOCK
                                 }
+                                val subtitle = if (wantEnable) {
+                                    context.getString(R.string.device_lock_toggle_enable_subtitle)
+                                } else {
+                                    context.getString(R.string.device_lock_toggle_disable_subtitle)
+                                }
+                                launchDeviceVerification(action, subtitle)
                             },
                             colors = SwitchDefaults.colors(
                                 checkedThumbColor = Color.White,
                                 checkedTrackColor = palette.primaryAccent
                             ),
-                            modifier = Modifier.testTag("settings_journal_lock_switch")
+                            modifier = Modifier.testTag("settings_device_lock_switch")
                         )
                     }
 
-                    if (uiState.settings.journalLockEnabled) {
-                        Spacer(modifier = Modifier.height(6.dp))
-                        SettingsActionRow(
-                            icon = Icons.Rounded.Key,
-                            title = "Change Journal PIN",
-                            subtitle = "Protected via Android Keystore",
-                            onClick = { pendingSensitiveAction = PendingSensitiveAction.CHANGE_PIN },
-                            testTag = "settings_change_pin_row"
-                        )
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Fingerprint,
-                                    contentDescription = null,
-                                    tint = palette.secondaryAccent
-                                )
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Column {
-                                    Text(
-                                        text = "Biometric Unlock",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = TextPrimary
-                                    )
-                                    Text(
-                                        text = if (biometricSupported) {
-                                            "Use fingerprint or face unlock when available"
-                                        } else {
-                                            "Biometric hardware unavailable — PIN fallback active"
-                                        },
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = TextSecondary
-                                    )
-                                }
-                            }
-                            Switch(
-                                checked = biometricSupported && uiState.settings.journalBiometricEnabled,
-                                enabled = biometricSupported,
-                                onCheckedChange = { onSetJournalBiometric(it) },
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = Color.White,
-                                    checkedTrackColor = palette.primaryAccent
-                                ),
-                                modifier = Modifier.testTag("settings_journal_biometric_switch")
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.height(6.dp))
+                    if (uiState.settings.deviceLockEnabled) {
+                        Spacer(modifier = Modifier.height(10.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
                                 imageVector = Icons.Rounded.Timer,
@@ -598,20 +663,26 @@ fun SettingsScreen(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "Auto-Lock Timeout",
+                                text = stringResource(R.string.device_lock_auto_timeout_title),
                                 style = MaterialTheme.typography.titleMedium,
                                 color = TextPrimary
                             )
                         }
                         Spacer(modifier = Modifier.height(8.dp))
                         val timeoutOptions = listOf(0 to "Immediate", 1 to "1 min", 5 to "5 min", 15 to "15 min")
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(timeoutOptions) { (minutes, label) ->
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            timeoutOptions.forEach { (minutes, label) ->
                                 val selected = uiState.settings.journalLockTimeoutMinutes == minutes
                                 FilterChip(
                                     selected = selected,
                                     onClick = { onSetJournalLockTimeout(minutes) },
-                                    label = { Text(label) },
+                                    label = { Text(label, fontSize = 13.sp) },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("timeout_chip_$minutes"),
                                     colors = FilterChipDefaults.filterChipColors(
                                         selectedContainerColor = palette.primaryAccent.copy(alpha = 0.28f),
                                         selectedLabelColor = TextPrimary,
@@ -636,14 +707,14 @@ fun SettingsScreen(
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         text = "Export a JSON backup before uninstalling, clearing app data, or switching devices. Android Keystore encryption keys are permanently erased when the app is uninstalled.",
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp),
                         color = TextSecondary
                     )
                     if (uiState.unrecoverableJournalCount > 0) {
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
                             text = "${uiState.unrecoverableJournalCount} encrypted journal entry/entries cannot be decrypted (Keystore key missing). Restore from a saved JSON backup to recover them.",
-                            style = MaterialTheme.typography.bodySmall,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp),
                             color = DangerCrimson
                         )
                     }
@@ -651,10 +722,13 @@ fun SettingsScreen(
                     SettingsActionRow(
                         icon = Icons.Rounded.Upload,
                         title = "Export Progress Backup",
-                        subtitle = "Save streak, journal, goals & settings as portable JSON",
+                        subtitle = "Save streak, journal, goals, My Why & settings as portable JSON",
                         onClick = {
-                            if (uiState.settings.journalLockEnabled && !uiState.isJournalUnlocked) {
-                                pendingSensitiveAction = PendingSensitiveAction.EXPORT_BACKUP
+                            if (uiState.settings.deviceLockEnabled && !uiState.isJournalUnlocked) {
+                                launchDeviceVerification(
+                                    PendingDevicePromptAction.EXPORT_BACKUP,
+                                    context.getString(R.string.device_lock_prompt_subtitle)
+                                )
                             } else if (uiState.unrecoverableJournalCount > 0) {
                                 showPartialExportWarning = true
                             } else {
@@ -686,13 +760,7 @@ fun SettingsScreen(
                         title = "Reset All Data",
                         subtitle = "Erase streak history, encrypted journal entries & settings",
                         tint = DangerCrimson,
-                        onClick = {
-                            if (uiState.settings.journalLockEnabled && !uiState.isJournalUnlocked) {
-                                pendingSensitiveAction = PendingSensitiveAction.RESET_ALL
-                            } else {
-                                showResetAllDialog = true
-                            }
-                        },
+                        onClick = { showResetAllDialog = true },
                         testTag = "settings_reset_all_row"
                     )
                 }
@@ -953,8 +1021,9 @@ fun SettingsScreen(
                         "• Streak records: ${summary.streakCount}\n" +
                         "• Journal entries: ${summary.journalCount}\n" +
                         "• Goals: ${summary.goalCount}\n" +
-                        "• Daily scores: ${summary.dailyScoreCount}\n\n" +
-                        "Restoring replaces your current streak history, journal entries, goals, scores, and preferences. Your local journal PIN and biometric settings remain preserved."
+                        "• Daily scores: ${summary.dailyScoreCount}\n" +
+                        "• My Why reasons: ${summary.myWhyCount}\n\n" +
+                        "Restoring replaces your current streak history, journal entries, goals, My Why reasons, scores, and preferences. Your local Device Lock settings remain preserved."
                 )
             },
             confirmButton = {
@@ -976,8 +1045,32 @@ fun SettingsScreen(
         )
     }
 
-    // RESET ALL CONFIRMATION
+    // RESET ALL CONFIRMATION (2-SECOND HOLD TO CONFIRM)
     if (showResetAllDialog) {
+        val holdInteractionSource = remember { MutableInteractionSource() }
+        val isHolding by holdInteractionSource.collectIsPressedAsState()
+        var holdProgress by remember { mutableFloatStateOf(0f) }
+
+        LaunchedEffect(isHolding) {
+            if (!isHolding) {
+                holdProgress = 0f
+                return@LaunchedEffect
+            }
+            val start = System.currentTimeMillis()
+            val durationMs = 2000L
+            while (isHolding) {
+                val elapsed = System.currentTimeMillis() - start
+                val fraction = (elapsed.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                holdProgress = fraction
+                if (fraction >= 1f) {
+                    onResetAllData()
+                    showResetAllDialog = false
+                    break
+                }
+                delay(25L)
+            }
+        }
+
         AlertDialog(
             onDismissRequest = { showResetAllDialog = false },
             containerColor = palette.surfaceCardElevated,
@@ -985,22 +1078,54 @@ fun SettingsScreen(
             textContentColor = TextSecondary,
             title = { Text("Erase All Data?") },
             text = {
-                Text("This permanently deletes all streak history, encrypted journal entries, custom goals, and resets your timer to now. Without a previously exported JSON backup, deleted journal entries cannot be recovered. Consider exporting a JSON backup first.")
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = "This permanently deletes all streak history, encrypted journal entries, My Why reasons, custom goals, and resets your timer to now. Without a previously exported JSON backup, deleted journal entries cannot be recovered.",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp)
+                    )
+                    Text(
+                        text = stringResource(R.string.reset_all_hold_instruction),
+                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
+                        color = DangerCrimson
+                    )
+                    LinearProgressIndicator(
+                        progress = { holdProgress },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(8.dp)
+                            .clip(RoundedCornerShape(50)),
+                        color = DangerCrimson,
+                        trackColor = Color.White.copy(alpha = 0.14f)
+                    )
+                }
             },
             confirmButton = {
                 Button(
-                    onClick = {
-                        onResetAllData()
-                        showResetAllDialog = false
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = DangerCrimson)
+                    onClick = {},
+                    interactionSource = holdInteractionSource,
+                    colors = ButtonDefaults.buttonColors(containerColor = DangerCrimson),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("confirm_reset_all_hold_button")
                 ) {
-                    Text("Erase Everything", color = Color.White)
+                    val percent = (holdProgress * 100f).toInt().coerceIn(0, 100)
+                    Text(
+                        text = if (isHolding && holdProgress > 0f) {
+                            stringResource(R.string.reset_all_holding_progress, percent)
+                        } else {
+                            stringResource(R.string.reset_all_hold_button)
+                        },
+                        color = Color.White,
+                        fontSize = 14.sp
+                    )
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showResetAllDialog = false }) {
-                    Text("Cancel", color = TextPrimary)
+                TextButton(
+                    onClick = { showResetAllDialog = false },
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                ) {
+                    Text("Cancel", color = TextPrimary, fontSize = 14.sp)
                 }
             }
         )
@@ -1039,7 +1164,7 @@ fun SettingsScreen(
             title = { Text("Privacy First") },
             text = {
                 Text(
-                    "Iron Will – No Relapse operates 100% offline. Private Journal entries are encrypted at rest with AES-256-GCM via Android Keystore, PINs are salted with PBKDF2, and Android cloud auto-backup is disabled (allowBackup=false).\n\nBecause your Keystore key never leaves this device, uninstalling or clearing app data permanently destroys access unless you first export a JSON backup."
+                    "Iron Will – No Relapse operates 100% offline. Private Journal entries are encrypted at rest with AES-256-GCM via Android Keystore, optional journal access can be gated by your phone's native screen lock or biometrics, and Android cloud auto-backup is disabled (allowBackup=false).\n\nBecause your Keystore key never leaves this device, uninstalling or clearing app data permanently destroys access unless you first export a JSON backup."
                 )
             },
             confirmButton = {
@@ -1068,67 +1193,6 @@ fun SettingsScreen(
                     Text("Close", color = palette.primaryAccent)
                 }
             }
-        )
-    }
-
-    if (showSetupPinDialog) {
-        SetJournalPinDialog(
-            title = "Set Journal PIN",
-            onDismiss = { showSetupPinDialog = false },
-            onConfirmPin = { pin ->
-                onEnableJournalLock(pin)
-                showSetupPinDialog = false
-            }
-        )
-    }
-
-    if (showChangePinDialog) {
-        SetJournalPinDialog(
-            title = "Change Journal PIN",
-            onDismiss = { showChangePinDialog = false },
-            onConfirmPin = { pin ->
-                onUpdateJournalPin(pin)
-                showChangePinDialog = false
-            }
-        )
-    }
-
-    pendingSensitiveAction?.let { action ->
-        val (dialogTitle, dialogMessage) = when (action) {
-            PendingSensitiveAction.DISABLE_LOCK ->
-                "Verify Identity" to "Enter your current PIN to disable Private Journal Lock."
-            PendingSensitiveAction.CHANGE_PIN ->
-                "Verify Identity" to "Enter your current PIN before choosing a new PIN."
-            PendingSensitiveAction.EXPORT_BACKUP ->
-                "Unlock Protected Backup" to "Your private journal is locked. Verify your PIN to export journal entries."
-            PendingSensitiveAction.RESET_ALL ->
-                "Verify Identity" to "Verify your PIN before erasing protected app data."
-        }
-        VerifyJournalPinDialog(
-            title = dialogTitle,
-            message = dialogMessage,
-            biometricEnabled = uiState.settings.journalBiometricEnabled,
-            pinLockoutRemainingSeconds = uiState.pinLockoutRemainingSeconds,
-            onVerifyPinDetailed = onVerifyPinDetailed,
-            onBiometricVerified = onBiometricUnlocked,
-            onVerified = {
-                pendingSensitiveAction = null
-                when (action) {
-                    PendingSensitiveAction.DISABLE_LOCK -> onDisableJournalLock()
-                    PendingSensitiveAction.CHANGE_PIN -> showChangePinDialog = true
-                    PendingSensitiveAction.EXPORT_BACKUP -> {
-                        if (uiState.unrecoverableJournalCount > 0) {
-                            showPartialExportWarning = true
-                        } else {
-                            onExternalPickerLaunched()
-                            exportLauncher.launch("iron_will_backup.json")
-                        }
-                    }
-                    PendingSensitiveAction.RESET_ALL -> showResetAllDialog = true
-                }
-            },
-            onDismiss = { pendingSensitiveAction = null },
-            resumeTick = resumeTick
         )
     }
 

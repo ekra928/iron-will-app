@@ -3,9 +3,11 @@ package com.example.data.backup
 import com.example.data.local.DailyScoreEntity
 import com.example.data.local.GoalMilestoneEntity
 import com.example.data.local.JournalEntryEntity
+import com.example.data.local.MyWhyEntity
 import com.example.data.local.StreakRecordEntity
 import com.example.data.preferences.UserSettings
 import com.example.domain.DisciplineCatalog
+import com.example.domain.MyWhySelector
 import java.time.LocalDate
 
 data class ValidatedBackupData(
@@ -13,13 +15,14 @@ data class ValidatedBackupData(
     val streakHistory: List<StreakRecordEntity>,
     val journalEntries: List<JournalEntryEntity>,
     val goals: List<GoalMilestoneEntity>,
-    val dailyScores: List<DailyScoreEntity>
+    val dailyScores: List<DailyScoreEntity>,
+    val myWhyReasons: List<MyWhyEntity> = emptyList()
 )
 
 object BackupValidator {
 
     private const val APP_TAG = "IronWillNoRelapse"
-    private const val CURRENT_BACKUP_VERSION = 2
+    private const val CURRENT_BACKUP_VERSION = 3
     private const val MAX_JSON_LENGTH = 10_000_000
 
     fun serializeBackup(
@@ -28,6 +31,7 @@ object BackupValidator {
         journalEntries: List<JournalEntryEntity>,
         goals: List<GoalMilestoneEntity>,
         dailyScores: List<DailyScoreEntity>,
+        myWhyReasons: List<MyWhyEntity> = emptyList(),
         exportedAtMillis: Long = System.currentTimeMillis()
     ): String {
         val root = JsonValue.Obj(
@@ -52,6 +56,10 @@ object BackupValidator {
                         "goalNotifiedDays" to JsonValue.Num(settings.goalNotifiedDays.toString()),
                         "unlockedAchievements" to JsonValue.Arr(
                             settings.unlockedAchievementIds.map { JsonValue.Str(it) }
+                        ),
+                        "reduceMotion" to JsonValue.Bool(settings.reduceMotion),
+                        "sosActions" to JsonValue.Arr(
+                            settings.sosActions.map { JsonValue.Str(it) }
                         )
                     )
                 ),
@@ -106,6 +114,18 @@ object BackupValidator {
                                 "journalPoints" to JsonValue.Num(score.journalPoints.toString()),
                                 "goalPoints" to JsonValue.Num(score.goalPoints.toString()),
                                 "updatedAtMillis" to JsonValue.Num(score.updatedAtMillis.toString())
+                            )
+                        )
+                    }
+                ),
+                "myWhyReasons" to JsonValue.Arr(
+                    myWhyReasons.map { reason ->
+                        JsonValue.Obj(
+                            linkedMapOf(
+                                "text" to JsonValue.Str(reason.text),
+                                "emoji" to JsonValue.Str(reason.emoji),
+                                "sortOrder" to JsonValue.Num(reason.sortOrder.toString()),
+                                "createdAtMillis" to JsonValue.Num(reason.createdAtMillis.toString())
                             )
                         )
                     }
@@ -177,6 +197,17 @@ object BackupValidator {
             }
         }
 
+        val sosActionsArr = sObj.optArray("sosActions")
+        val restoredSosActions = if (sosActionsArr != null) {
+            sosActionsArr.items.mapIndexed { i, raw ->
+                val item = raw as? JsonValue.Str
+                    ?: throw IllegalArgumentException("sosActions[$i] is not a string.")
+                item.value.trim().take(80)
+            }.filter { it.isNotEmpty() }.take(30)
+        } else {
+            UserSettings.DEFAULT_SOS_ACTIONS
+        }
+
         val restoredSettings = UserSettings(
             streakStartTimestampMillis = streakStart,
             bestStreakMillis = bestStreak,
@@ -198,30 +229,52 @@ object BackupValidator {
             reminderMinute = reminderMinute,
             goalNotifiedDays = sObj.optInt("goalNotifiedDays", 0).coerceAtLeast(0),
             unlockedAchievementIds = unlockedSet,
-            // Preserve local device security lock state rather than overwriting from backup
-            journalLockEnabled = currentSettings.journalLockEnabled,
-            journalPinEncrypted = currentSettings.journalPinEncrypted,
-            journalBiometricEnabled = currentSettings.journalBiometricEnabled,
+            // Preserve local device lock preferences rather than overwriting from backup
+            deviceLockEnabled = currentSettings.deviceLockEnabled,
             journalLockTimeoutMinutes = currentSettings.journalLockTimeoutMinutes,
-            pinFailedAttempts = currentSettings.pinFailedAttempts,
-            pinLockoutStage = currentSettings.pinLockoutStage,
-            pinLockoutUntilElapsedMillis = currentSettings.pinLockoutUntilElapsedMillis,
-            pinLockoutSetAtElapsedMillis = currentSettings.pinLockoutSetAtElapsedMillis,
-            pinLockoutBootCount = currentSettings.pinLockoutBootCount
+            reduceMotion = sObj.optBoolean("reduceMotion", false),
+            sosActions = restoredSosActions
         )
 
         val historyList = parseStreakHistory(root.optArray("streakHistory"))
         val journalList = parseJournalEntries(root.optArray("journalEntries"))
         val goalsList = parseGoals(root.optArray("goals"))
         val scoresList = parseDailyScores(root.optArray("dailyScores"))
+        val myWhyList = parseMyWhyReasons(root.optArray("myWhyReasons"))
 
         return ValidatedBackupData(
             settings = restoredSettings,
             streakHistory = historyList,
             journalEntries = journalList,
             goals = goalsList,
-            dailyScores = scoresList
+            dailyScores = scoresList,
+            myWhyReasons = myWhyList
         )
+    }
+
+    private fun parseMyWhyReasons(array: JsonValue.Arr?): List<MyWhyEntity> {
+        if (array == null) return emptyList()
+        return buildList {
+            array.items.forEachIndexed { i, raw ->
+                if (size >= MyWhySelector.MAX_MY_WHY_REASONS) return@forEachIndexed
+                val item = raw as? JsonValue.Obj
+                    ?: throw IllegalArgumentException("myWhyReasons[$i] is not a JSON object.")
+                val text = item.requireString("text").trim().take(160)
+                require(text.isNotBlank()) { "Empty myWhyReasons entry at index $i." }
+                val emoji = item.optString("emoji", "").trim().take(12)
+                val sortOrder = item.optInt("sortOrder", i).coerceAtLeast(0)
+                val createdAt = item.optLong("createdAtMillis", System.currentTimeMillis())
+                require(createdAt > 0L) { "Invalid createdAtMillis in myWhyReasons[$i]." }
+                add(
+                    MyWhyEntity(
+                        text = text,
+                        emoji = emoji,
+                        sortOrder = sortOrder,
+                        createdAtMillis = createdAt
+                    )
+                )
+            }
+        }
     }
 
     private fun parseStreakHistory(array: JsonValue.Arr?): List<StreakRecordEntity> {
@@ -315,7 +368,7 @@ object BackupValidator {
                 val item = raw as? JsonValue.Obj
                     ?: throw IllegalArgumentException("dailyScores[$i] is not a JSON object.")
                 val dateIso = item.requireString("dateIso")
-                LocalDate.parse(dateIso) // Throws DateTimeParseException if malformed
+                LocalDate.parse(dateIso)
                 val score = item.optInt("score", 0)
                 val streakPoints = item.optInt("streakPoints", 0)
                 val journalPoints = item.optInt("journalPoints", 0)

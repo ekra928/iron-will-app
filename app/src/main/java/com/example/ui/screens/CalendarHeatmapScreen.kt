@@ -446,7 +446,7 @@ fun CalendarHeatmapScreen(
                         }
 
                         if (status.journalEntries.isNotEmpty()) {
-                            val isJournalLocked = uiState.settings.journalLockEnabled && !uiState.isJournalUnlocked
+                            val isJournalLocked = uiState.settings.deviceLockEnabled && !uiState.isJournalUnlocked
                             val journalLabel = if (isJournalLocked) {
                                 "${status.journalEntries.size} Private Journal ${if (status.journalEntries.size == 1) "Entry" else "Entries"} (Locked)"
                             } else {

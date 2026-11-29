@@ -87,3 +87,33 @@ interface DailyScoreDao {
     @Query("DELETE FROM daily_scores")
     suspend fun deleteAllScores()
 }
+
+@Dao
+interface MyWhyDao {
+    @Query("SELECT * FROM my_why_reasons ORDER BY sortOrder ASC, id ASC")
+    fun getAllReasons(): Flow<List<MyWhyEntity>>
+
+    @Query("SELECT * FROM my_why_reasons ORDER BY sortOrder ASC, id ASC")
+    suspend fun getAllReasonsSnapshot(): List<MyWhyEntity>
+
+    @Query("SELECT COUNT(*) FROM my_why_reasons")
+    suspend fun getReasonCount(): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertReason(reason: MyWhyEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertReasons(reasons: List<MyWhyEntity>)
+
+    @Update
+    suspend fun updateReason(reason: MyWhyEntity)
+
+    @Update
+    suspend fun updateReasons(reasons: List<MyWhyEntity>)
+
+    @Query("DELETE FROM my_why_reasons WHERE id = :id")
+    suspend fun deleteReasonById(id: Long)
+
+    @Query("DELETE FROM my_why_reasons")
+    suspend fun deleteAllReasons()
+}

@@ -9,11 +9,13 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.data.backup.JsonCodec
+import com.example.data.backup.JsonValue
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
-private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "iron_will_prefs")
+internal val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "iron_will_prefs")
 
 data class UserSettings(
     val streakStartTimestampMillis: Long = 0L,
@@ -30,16 +32,22 @@ data class UserSettings(
     val reminderMinute: Int = 0,
     val goalNotifiedDays: Int = 0,
     val unlockedAchievementIds: Set<String> = emptySet(),
-    val journalLockEnabled: Boolean = false,
-    val journalPinEncrypted: String = "",
-    val journalBiometricEnabled: Boolean = true,
+    val deviceLockEnabled: Boolean = false,
     val journalLockTimeoutMinutes: Int = 0,
-    val pinFailedAttempts: Int = 0,
-    val pinLockoutStage: Int = 0,
-    val pinLockoutUntilElapsedMillis: Long = 0L,
-    val pinLockoutSetAtElapsedMillis: Long = 0L,
-    val pinLockoutBootCount: Int = -1
-)
+    val reduceMotion: Boolean = false,
+    val sosActions: List<String> = DEFAULT_SOS_ACTIONS
+) {
+    companion object {
+        val DEFAULT_SOS_ACTIONS: List<String> = listOf(
+            "Splash cold water",
+            "Go for a walk",
+            "Do 20 push-ups",
+            "Call a friend",
+            "Drink a glass of water",
+            "Step outside"
+        )
+    }
+}
 
 interface SettingsStore {
     val userSettings: Flow<UserSettings>
@@ -56,17 +64,10 @@ interface SettingsStore {
     suspend fun setReminder(enabled: Boolean, hour: Int, minute: Int)
     suspend fun markGoalNotified(days: Int)
     suspend fun addUnlockedAchievements(ids: Set<String>)
-    suspend fun setJournalLock(enabled: Boolean, encryptedPinPayload: String? = null)
-    suspend fun setJournalBiometricEnabled(enabled: Boolean)
+    suspend fun setDeviceLockEnabled(enabled: Boolean)
     suspend fun setJournalLockTimeoutMinutes(minutes: Int)
-    suspend fun setPinLockoutState(
-        failedAttempts: Int,
-        lockoutStage: Int,
-        lockoutUntilElapsedMillis: Long,
-        lockoutSetAtElapsedMillis: Long,
-        lockoutBootCount: Int
-    )
-    suspend fun clearPinLockoutState()
+    suspend fun setReduceMotion(enabled: Boolean)
+    suspend fun setSosActions(actions: List<String>)
     suspend fun restoreSettings(settings: UserSettings)
     suspend fun resetAll(nowMillis: Long = System.currentTimeMillis())
 }
@@ -88,15 +89,33 @@ class UserPreferencesRepository(private val context: Context) : SettingsStore {
         val REMINDER_MINUTE = intPreferencesKey("reminder_minute")
         val GOAL_NOTIFIED_DAYS = intPreferencesKey("goal_notified_days")
         val UNLOCKED_ACHIEVEMENTS_CSV = stringPreferencesKey("unlocked_achievements_csv")
+        val DEVICE_LOCK_ENABLED = booleanPreferencesKey("device_lock_enabled")
+        val JOURNAL_LOCK_TIMEOUT_MIN = intPreferencesKey("journal_lock_timeout_min")
+        val REDUCE_MOTION = booleanPreferencesKey("reduce_motion")
+        val SOS_ACTIONS_JSON = stringPreferencesKey("sos_actions_json")
+    }
+
+    // Legacy PIN preference keys silently scrubbed during upgrade so users are never locked out.
+    private object LegacyPinKeys {
         val JOURNAL_LOCK_ENABLED = booleanPreferencesKey("journal_lock_enabled")
         val JOURNAL_PIN_ENCRYPTED = stringPreferencesKey("journal_pin_encrypted")
         val JOURNAL_BIOMETRIC_ENABLED = booleanPreferencesKey("journal_biometric_enabled")
-        val JOURNAL_LOCK_TIMEOUT_MIN = intPreferencesKey("journal_lock_timeout_min")
         val PIN_FAILED_ATTEMPTS = intPreferencesKey("pin_failed_attempts")
         val PIN_LOCKOUT_STAGE = intPreferencesKey("pin_lockout_stage")
         val PIN_LOCKOUT_UNTIL_ELAPSED_MILLIS = longPreferencesKey("pin_lockout_until_elapsed_millis")
         val PIN_LOCKOUT_SET_AT_ELAPSED_MILLIS = longPreferencesKey("pin_lockout_set_at_elapsed_millis")
         val PIN_LOCKOUT_BOOT_COUNT = intPreferencesKey("pin_lockout_boot_count")
+
+        val ALL = listOf(
+            JOURNAL_LOCK_ENABLED,
+            JOURNAL_PIN_ENCRYPTED,
+            JOURNAL_BIOMETRIC_ENABLED,
+            PIN_FAILED_ATTEMPTS,
+            PIN_LOCKOUT_STAGE,
+            PIN_LOCKOUT_UNTIL_ELAPSED_MILLIS,
+            PIN_LOCKOUT_SET_AT_ELAPSED_MILLIS,
+            PIN_LOCKOUT_BOOT_COUNT
+        )
     }
 
     override val userSettings: Flow<UserSettings> = context.dataStore.data.map { prefs ->
@@ -105,6 +124,8 @@ class UserPreferencesRepository(private val context: Context) : SettingsStore {
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .toSet()
+
+        val sosActions = decodeSosActions(prefs[Keys.SOS_ACTIONS_JSON])
 
         UserSettings(
             streakStartTimestampMillis = prefs[Keys.STREAK_START_MILLIS] ?: 0L,
@@ -121,15 +142,10 @@ class UserPreferencesRepository(private val context: Context) : SettingsStore {
             reminderMinute = prefs[Keys.REMINDER_MINUTE] ?: 0,
             goalNotifiedDays = prefs[Keys.GOAL_NOTIFIED_DAYS] ?: 0,
             unlockedAchievementIds = unlockedSet,
-            journalLockEnabled = prefs[Keys.JOURNAL_LOCK_ENABLED] ?: false,
-            journalPinEncrypted = prefs[Keys.JOURNAL_PIN_ENCRYPTED] ?: "",
-            journalBiometricEnabled = prefs[Keys.JOURNAL_BIOMETRIC_ENABLED] ?: true,
+            deviceLockEnabled = prefs[Keys.DEVICE_LOCK_ENABLED] ?: false,
             journalLockTimeoutMinutes = prefs[Keys.JOURNAL_LOCK_TIMEOUT_MIN] ?: 0,
-            pinFailedAttempts = prefs[Keys.PIN_FAILED_ATTEMPTS] ?: 0,
-            pinLockoutStage = prefs[Keys.PIN_LOCKOUT_STAGE] ?: 0,
-            pinLockoutUntilElapsedMillis = prefs[Keys.PIN_LOCKOUT_UNTIL_ELAPSED_MILLIS] ?: 0L,
-            pinLockoutSetAtElapsedMillis = prefs[Keys.PIN_LOCKOUT_SET_AT_ELAPSED_MILLIS] ?: 0L,
-            pinLockoutBootCount = prefs[Keys.PIN_LOCKOUT_BOOT_COUNT] ?: -1
+            reduceMotion = prefs[Keys.REDUCE_MOTION] ?: false,
+            sosActions = sosActions
         )
     }
 
@@ -137,6 +153,11 @@ class UserPreferencesRepository(private val context: Context) : SettingsStore {
         context.dataStore.edit { prefs ->
             if (!prefs.contains(Keys.STREAK_START_MILLIS)) {
                 prefs[Keys.STREAK_START_MILLIS] = defaultNowMillis
+            }
+            LegacyPinKeys.ALL.forEach { legacyKey ->
+                if (prefs.contains(legacyKey)) {
+                    prefs.remove(legacyKey)
+                }
             }
         }
     }
@@ -230,54 +251,23 @@ class UserPreferencesRepository(private val context: Context) : SettingsStore {
         }
     }
 
-    override suspend fun setJournalLock(enabled: Boolean, encryptedPinPayload: String?) {
-        context.dataStore.edit { prefs ->
-            prefs[Keys.JOURNAL_LOCK_ENABLED] = enabled
-            if (encryptedPinPayload != null) {
-                prefs[Keys.JOURNAL_PIN_ENCRYPTED] = encryptedPinPayload
-            }
-            if (!enabled) {
-                prefs[Keys.PIN_FAILED_ATTEMPTS] = 0
-                prefs[Keys.PIN_LOCKOUT_STAGE] = 0
-                prefs[Keys.PIN_LOCKOUT_UNTIL_ELAPSED_MILLIS] = 0L
-                prefs[Keys.PIN_LOCKOUT_SET_AT_ELAPSED_MILLIS] = 0L
-                prefs[Keys.PIN_LOCKOUT_BOOT_COUNT] = -1
-            }
-        }
-    }
-
-    override suspend fun setJournalBiometricEnabled(enabled: Boolean) {
-        context.dataStore.edit { it[Keys.JOURNAL_BIOMETRIC_ENABLED] = enabled }
+    override suspend fun setDeviceLockEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.DEVICE_LOCK_ENABLED] = enabled }
     }
 
     override suspend fun setJournalLockTimeoutMinutes(minutes: Int) {
         context.dataStore.edit { it[Keys.JOURNAL_LOCK_TIMEOUT_MIN] = minutes.coerceAtLeast(0) }
     }
 
-    override suspend fun setPinLockoutState(
-        failedAttempts: Int,
-        lockoutStage: Int,
-        lockoutUntilElapsedMillis: Long,
-        lockoutSetAtElapsedMillis: Long,
-        lockoutBootCount: Int
-    ) {
-        context.dataStore.edit { prefs ->
-            prefs[Keys.PIN_FAILED_ATTEMPTS] = failedAttempts.coerceAtLeast(0)
-            prefs[Keys.PIN_LOCKOUT_STAGE] = lockoutStage.coerceAtLeast(0)
-            prefs[Keys.PIN_LOCKOUT_UNTIL_ELAPSED_MILLIS] = lockoutUntilElapsedMillis.coerceAtLeast(0L)
-            prefs[Keys.PIN_LOCKOUT_SET_AT_ELAPSED_MILLIS] = lockoutSetAtElapsedMillis.coerceAtLeast(0L)
-            prefs[Keys.PIN_LOCKOUT_BOOT_COUNT] = lockoutBootCount
-        }
+    override suspend fun setReduceMotion(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.REDUCE_MOTION] = enabled }
     }
 
-    override suspend fun clearPinLockoutState() {
-        setPinLockoutState(
-            failedAttempts = 0,
-            lockoutStage = 0,
-            lockoutUntilElapsedMillis = 0L,
-            lockoutSetAtElapsedMillis = 0L,
-            lockoutBootCount = -1
-        )
+    override suspend fun setSosActions(actions: List<String>) {
+        val cleaned = actions.map { it.trim().take(80) }.filter { it.isNotEmpty() }.take(30)
+        context.dataStore.edit { prefs ->
+            prefs[Keys.SOS_ACTIONS_JSON] = encodeSosActions(cleaned)
+        }
     }
 
     override suspend fun restoreSettings(settings: UserSettings) {
@@ -296,6 +286,8 @@ class UserPreferencesRepository(private val context: Context) : SettingsStore {
             prefs[Keys.REMINDER_MINUTE] = settings.reminderMinute
             prefs[Keys.GOAL_NOTIFIED_DAYS] = settings.goalNotifiedDays
             prefs[Keys.UNLOCKED_ACHIEVEMENTS_CSV] = settings.unlockedAchievementIds.joinToString(",")
+            prefs[Keys.REDUCE_MOTION] = settings.reduceMotion
+            prefs[Keys.SOS_ACTIONS_JSON] = encodeSosActions(settings.sosActions)
         }
     }
 
@@ -304,5 +296,20 @@ class UserPreferencesRepository(private val context: Context) : SettingsStore {
             prefs.clear()
             prefs[Keys.STREAK_START_MILLIS] = nowMillis
         }
+    }
+
+    private fun encodeSosActions(actions: List<String>): String {
+        val arr = JsonValue.Arr(actions.map { JsonValue.Str(it) })
+        val obj = JsonValue.Obj(linkedMapOf("items" to arr))
+        return JsonCodec.serialize(obj, indentSpaces = 0)
+    }
+
+    private fun decodeSosActions(raw: String?): List<String> {
+        if (raw == null) return UserSettings.DEFAULT_SOS_ACTIONS
+        return runCatching {
+            val obj = JsonCodec.parseObject(raw)
+            val arr = obj.entries["items"] as? JsonValue.Arr ?: return UserSettings.DEFAULT_SOS_ACTIONS
+            arr.items.mapNotNull { (it as? JsonValue.Str)?.value?.trim()?.takeIf { s -> s.isNotEmpty() } }
+        }.getOrElse { UserSettings.DEFAULT_SOS_ACTIONS }
     }
 }

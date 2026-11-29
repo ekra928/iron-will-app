@@ -7,6 +7,8 @@ import com.example.data.local.GoalDao
 import com.example.data.local.GoalMilestoneEntity
 import com.example.data.local.JournalDao
 import com.example.data.local.JournalEntryEntity
+import com.example.data.local.MyWhyDao
+import com.example.data.local.MyWhyEntity
 import com.example.data.local.StreakRecordDao
 import com.example.data.local.StreakRecordEntity
 import com.example.data.preferences.SettingsStore
@@ -14,6 +16,7 @@ import com.example.data.preferences.UserSettings
 import com.example.domain.DailyScoreCalculator
 import com.example.domain.DisciplineCatalog
 import com.example.domain.ElapsedStreakTime
+import com.example.domain.MyWhySelector
 import com.example.security.DecryptionResult
 import com.example.security.EncryptionResult
 import com.example.security.JournalCryptoManager
@@ -35,7 +38,8 @@ data class ImportBackupSummary(
     val streakCount: Int,
     val journalCount: Int,
     val goalCount: Int,
-    val dailyScoreCount: Int
+    val dailyScoreCount: Int,
+    val myWhyCount: Int = 0
 )
 
 data class JournalProjection(
@@ -54,6 +58,7 @@ class IronWillRepository(
     private val journalDao: JournalDao,
     private val goalDao: GoalDao,
     private val dailyScoreDao: DailyScoreDao,
+    private val myWhyDao: MyWhyDao,
     private val preferences: SettingsStore,
     private val journalCrypto: JournalCryptoManager = JournalCryptoManager(),
     private val runInTransaction: suspend (suspend () -> Unit) -> Unit = { block -> block() }
@@ -83,40 +88,45 @@ class IronWillRepository(
             JournalProjection(entries = mapped, unrecoverableCount = unrecoverable)
         }
         .flowOn(Dispatchers.Default)
+
     val journalEntries: Flow<List<JournalEntryEntity>> = journalProjection.map { it.entries }
     val unrecoverableJournalCount: Flow<Int> = journalProjection.map { it.unrecoverableCount }
     val goals: Flow<List<GoalMilestoneEntity>> = goalDao.getAllGoals()
     val dailyScores: Flow<List<DailyScoreEntity>> = dailyScoreDao.getAllScores()
+    val myWhyReasons: Flow<List<MyWhyEntity>> = myWhyDao.getAllReasons()
 
     suspend fun initializeDefaults() {
-        preferences.ensureInitialized()
-        if (goalDao.getGoalCount() == 0) {
-            seedDefaultGoals()
-        }
+        val now = System.currentTimeMillis()
+        preferences.ensureInitialized(now)
+        seedDefaultGoals()
         migratePlaintextJournalEntriesIfNeeded()
     }
 
-    suspend fun migratePlaintextJournalEntriesIfNeeded() = withContext(Dispatchers.Default) {
+    private suspend fun migratePlaintextJournalEntriesIfNeeded() = withContext(Dispatchers.Default) {
         val existing = journalDao.getAllEntriesSnapshot()
         existing.forEach { entry ->
-            if (!journalCrypto.isEncrypted(entry.title) || !journalCrypto.isEncrypted(entry.content)) {
-                encryptEntryResult(entry).onSuccess { encrypted ->
-                    journalDao.updateEntry(encrypted)
+            val needsEncryption = !journalCrypto.isEncrypted(entry.title) || !journalCrypto.isEncrypted(entry.content)
+            if (needsEncryption) {
+                val encryptedResult = encryptEntryResult(entry)
+                if (encryptedResult.isSuccess) {
+                    journalDao.updateEntry(encryptedResult.getOrThrow())
                 }
             }
         }
     }
 
     private suspend fun seedDefaultGoals() {
-        val defaults = DisciplineCatalog.defaultGoalPresets.map { (days, title, desc) ->
-            GoalMilestoneEntity(
-                targetDays = days,
-                title = title,
-                description = desc,
-                isCustom = false
-            )
+        if (goalDao.getGoalCount() == 0) {
+            val defaults = DisciplineCatalog.defaultGoalPresets.map { (days, title, desc) ->
+                GoalMilestoneEntity(
+                    targetDays = days,
+                    title = title,
+                    description = desc,
+                    isCustom = false
+                )
+            }
+            goalDao.insertGoals(defaults)
         }
-        goalDao.insertGoals(defaults)
     }
 
     suspend fun upsertDailyScore(score: DailyScoreEntity) {
@@ -124,17 +134,18 @@ class IronWillRepository(
     }
 
     suspend fun resetStreak(reasonNote: String) {
-        val now = System.currentTimeMillis()
         val settings = preferences.getSnapshot()
-        val elapsed = ElapsedStreakTime.fromTimestamps(settings.streakStartTimestampMillis, now)
-        val peakLevel = DisciplineCatalog.currentLevelForDays(elapsed.days)
+        val now = System.currentTimeMillis()
+        val start = if (settings.streakStartTimestampMillis > 0L) settings.streakStartTimestampMillis else now
+        val elapsed = ElapsedStreakTime.fromTimestamps(start, now)
+        val peak = DisciplineCatalog.currentLevelForDays(elapsed.days)
 
         streakRecordDao.insertRecord(
             StreakRecordEntity(
-                startTimestampMillis = settings.streakStartTimestampMillis,
+                startTimestampMillis = start,
                 endTimestampMillis = now,
                 durationMillis = elapsed.totalMillis,
-                peakLevelName = peakLevel.name,
+                peakLevelName = peak.name,
                 reasonNote = reasonNote.trim()
             )
         )
@@ -190,37 +201,73 @@ class IronWillRepository(
     suspend fun setReminder(enabled: Boolean, hour: Int, minute: Int) =
         preferences.setReminder(enabled, hour, minute)
 
-    suspend fun setJournalLock(enabled: Boolean, encryptedPinPayload: String? = null) =
-        preferences.setJournalLock(enabled, encryptedPinPayload)
-
-    suspend fun setJournalBiometricEnabled(enabled: Boolean) =
-        preferences.setJournalBiometricEnabled(enabled)
+    suspend fun setDeviceLockEnabled(enabled: Boolean) =
+        preferences.setDeviceLockEnabled(enabled)
 
     suspend fun setJournalLockTimeoutMinutes(minutes: Int) =
         preferences.setJournalLockTimeoutMinutes(minutes)
 
-    suspend fun setPinLockoutState(
-        failedAttempts: Int,
-        lockoutStage: Int,
-        lockoutUntilElapsedMillis: Long,
-        lockoutSetAtElapsedMillis: Long,
-        lockoutBootCount: Int
-    ) = preferences.setPinLockoutState(
-        failedAttempts = failedAttempts,
-        lockoutStage = lockoutStage,
-        lockoutUntilElapsedMillis = lockoutUntilElapsedMillis,
-        lockoutSetAtElapsedMillis = lockoutSetAtElapsedMillis,
-        lockoutBootCount = lockoutBootCount
-    )
+    suspend fun setReduceMotion(enabled: Boolean) =
+        preferences.setReduceMotion(enabled)
 
-    suspend fun clearPinLockoutState() = preferences.clearPinLockoutState()
+    suspend fun setSosActions(actions: List<String>) =
+        preferences.setSosActions(actions)
 
-    suspend fun resetForgottenJournalLock() {
-        runInTransaction {
-            journalDao.deleteAllEntries()
+    suspend fun addMyWhyReason(text: String, emoji: String): Result<Unit> {
+        val cleanedText = text.trim().take(160)
+        if (cleanedText.isBlank()) {
+            return Result.failure(IllegalArgumentException("Reason cannot be blank."))
         }
-        preferences.setJournalLock(enabled = false, encryptedPinPayload = "")
-        preferences.clearPinLockoutState()
+        val cleanedEmoji = emoji.trim().take(12)
+        val existing = myWhyDao.getAllReasonsSnapshot()
+        if (existing.size >= MyWhySelector.MAX_MY_WHY_REASONS) {
+            return Result.failure(
+                IllegalStateException("Maximum of ${MyWhySelector.MAX_MY_WHY_REASONS} reasons allowed.")
+            )
+        }
+        val nextSortOrder = (existing.maxOfOrNull { it.sortOrder } ?: -1) + 1
+        myWhyDao.insertReason(
+            MyWhyEntity(
+                text = cleanedText,
+                emoji = cleanedEmoji,
+                sortOrder = nextSortOrder
+            )
+        )
+        return Result.success(Unit)
+    }
+
+    suspend fun updateMyWhyReason(reason: MyWhyEntity): Result<Unit> {
+        val cleanedText = reason.text.trim().take(160)
+        if (cleanedText.isBlank()) {
+            return Result.failure(IllegalArgumentException("Reason cannot be blank."))
+        }
+        myWhyDao.updateReason(
+            reason.copy(
+                text = cleanedText,
+                emoji = reason.emoji.trim().take(12)
+            )
+        )
+        return Result.success(Unit)
+    }
+
+    suspend fun deleteMyWhyReason(id: Long) {
+        myWhyDao.deleteReasonById(id)
+    }
+
+    suspend fun moveMyWhyReason(id: Long, moveUp: Boolean) {
+        runInTransaction {
+            val ordered = myWhyDao.getAllReasonsSnapshot()
+                .mapIndexed { idx, item -> item.copy(sortOrder = idx) }
+                .toMutableList()
+            val index = ordered.indexOfFirst { it.id == id }
+            if (index == -1) return@runInTransaction
+            val targetIndex = if (moveUp) index - 1 else index + 1
+            if (targetIndex !in ordered.indices) return@runInTransaction
+            val item = ordered.removeAt(index)
+            ordered.add(targetIndex, item)
+            val reindexed = ordered.mapIndexed { idx, reason -> reason.copy(sortOrder = idx) }
+            myWhyDao.updateReasons(reindexed)
+        }
     }
 
     suspend fun addCustomGoal(targetDays: Int, title: String, description: String) {
@@ -314,6 +361,7 @@ class IronWillRepository(
             journalDao.deleteAllEntries()
             goalDao.deleteAllGoals()
             dailyScoreDao.deleteAllScores()
+            myWhyDao.deleteAllReasons()
             seedDefaultGoals()
         }
         preferences.resetAll()
@@ -345,13 +393,15 @@ class IronWillRepository(
 
         val goalsList = goalDao.getAllGoalsSnapshot()
         val scoresList = dailyScoreDao.getAllScoresSnapshot()
+        val myWhyList = myWhyDao.getAllReasonsSnapshot()
 
         val json = BackupValidator.serializeBackup(
             settings = settings,
             streakHistory = history,
             journalEntries = portableEntries,
             goals = goalsList,
-            dailyScores = scoresList
+            dailyScores = scoresList,
+            myWhyReasons = myWhyList
         )
         ExportBackupResult(
             json = json,
@@ -376,7 +426,8 @@ class IronWillRepository(
                     streakCount = validated.streakHistory.size,
                     journalCount = validated.journalEntries.size,
                     goalCount = validated.goals.size,
-                    dailyScoreCount = validated.dailyScores.size
+                    dailyScoreCount = validated.dailyScores.size,
+                    myWhyCount = validated.myWhyReasons.size
                 )
             }
         }
@@ -385,30 +436,27 @@ class IronWillRepository(
         withContext(Dispatchers.Default) {
             runCatching {
                 val currentSettings = preferences.getSnapshot()
-                // 1. Validate complete backup payload BEFORE touching any database or DataStore state
                 val validated = BackupValidator.parseAndValidate(
                     jsonString = jsonString,
                     currentSettings = currentSettings
                 )
 
-                // 2. Reject backups containing foreign encrypted journal envelopes that cannot be decrypted
                 val normalizedEntries = validated.journalEntries.map { entry ->
                     val resolvedTitle = resolveImportedJournalField(entry.title)
                     val resolvedContent = resolveImportedJournalField(entry.content)
                     entry.copy(title = resolvedTitle, content = resolvedContent)
                 }
 
-                // 3. Encrypt journal entries using this device's Keystore key before database transaction
                 val encryptedEntries = normalizedEntries.map { entry ->
                     encryptEntryResult(entry).getOrThrow()
                 }
 
-                // 4. Apply all Room updates atomically inside a single transaction
                 runInTransaction {
                     streakRecordDao.deleteAllRecords()
                     journalDao.deleteAllEntries()
                     goalDao.deleteAllGoals()
                     dailyScoreDao.deleteAllScores()
+                    myWhyDao.deleteAllReasons()
 
                     validated.streakHistory.forEach { streakRecordDao.insertRecord(it) }
                     encryptedEntries.forEach { journalDao.insertEntry(it) }
@@ -420,16 +468,19 @@ class IronWillRepository(
                     }
 
                     validated.dailyScores.forEach { dailyScoreDao.upsertScore(it) }
+                    if (validated.myWhyReasons.isNotEmpty()) {
+                        myWhyDao.insertReasons(validated.myWhyReasons)
+                    }
                 }
 
-                // 5. Commit preferences only after Room transaction succeeds
                 preferences.restoreSettings(validated.settings)
 
                 ImportBackupSummary(
                     streakCount = validated.streakHistory.size,
                     journalCount = encryptedEntries.size,
                     goalCount = validated.goals.size,
-                    dailyScoreCount = validated.dailyScores.size
+                    dailyScoreCount = validated.dailyScores.size,
+                    myWhyCount = validated.myWhyReasons.size
                 )
             }
         }

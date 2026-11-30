@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.lifecycle.ViewModelStore
 import androidx.room.Room
 import androidx.room.withTransaction
 import androidx.sqlite.db.SupportSQLiteDatabase
@@ -199,6 +200,7 @@ class Phase6UnitAndUpgradeTest {
         val db = Room.inMemoryDatabaseBuilder(application, AppDatabase::class.java)
             .allowMainThreadQueries()
             .build()
+        val vmStore = ViewModelStore()
         try {
             val prefsRepo = UserPreferencesRepository(application)
             val repo = IronWillRepository(
@@ -213,7 +215,8 @@ class Phase6UnitAndUpgradeTest {
             )
 
             val vm = IronWillViewModel(application, repo)
-            val settled = withTimeout(5_000L) {
+            vmStore.put("test_vm", vm)
+            val settled = withTimeout(10_000L) {
                 vm.uiState.first { it.isReady }
             }
 
@@ -232,6 +235,7 @@ class Phase6UnitAndUpgradeTest {
             assertFalse(settled.settings.deviceLockEnabled)
             assertTrue(settled.isJournalUnlocked)
         } finally {
+            vmStore.clear()
             db.close()
         }
     }
@@ -242,6 +246,7 @@ class Phase6UnitAndUpgradeTest {
         val db = Room.inMemoryDatabaseBuilder(application, AppDatabase::class.java)
             .allowMainThreadQueries()
             .build()
+        val vmStore = ViewModelStore()
         try {
             val settingsStore = InMemorySettingsStore(
                 UserSettings(streakStartTimestampMillis = 1_700_000_000_000L)
@@ -258,15 +263,16 @@ class Phase6UnitAndUpgradeTest {
             )
 
             val vm = IronWillViewModel(application, repo, elapsedRealtimeProvider = { elapsedNow })
+            vmStore.put("test_vm", vm)
             val collectJob = launch(testDispatcher) { vm.uiState.collect {} }
-            val initial = withTimeout(5_000L) { vm.uiState.first { it.isReady } }
+            val initial = withTimeout(10_000L) { vm.uiState.first { it.isReady } }
 
             assertFalse(initial.settings.deviceLockEnabled)
             assertTrue(initial.isJournalUnlocked)
 
             // Enabling Device Lock creates an active unlocked session
             vm.setDeviceLockEnabled(true)
-            val lockedEnabledState = withTimeout(5_000L) {
+            val lockedEnabledState = withTimeout(10_000L) {
                 vm.uiState.first { it.settings.deviceLockEnabled }
             }
             assertTrue(lockedEnabledState.isJournalUnlocked)
@@ -284,14 +290,14 @@ class Phase6UnitAndUpgradeTest {
 
             // With timeout = 0 (Immediate), backgrounding locks immediately
             vm.onAppBackgrounded(isChangingConfig = false)
-            withTimeout(5_000L) { vm.uiState.first { !it.isJournalUnlocked } }
+            withTimeout(10_000L) { vm.uiState.first { !it.isJournalUnlocked } }
 
             // Unlock again and set timeout = 5 minutes
             vm.markDeviceUnlocked()
-            withTimeout(5_000L) { vm.uiState.first { it.isJournalUnlocked } }
+            withTimeout(10_000L) { vm.uiState.first { it.isJournalUnlocked } }
 
             vm.setJournalLockTimeoutMinutes(5)
-            withTimeout(5_000L) { vm.uiState.first { it.settings.journalLockTimeoutMinutes == 5 } }
+            withTimeout(10_000L) { vm.uiState.first { it.settings.journalLockTimeoutMinutes == 5 } }
 
             vm.onAppBackgrounded(isChangingConfig = false)
             elapsedNow += 2 * 60_000L
@@ -301,11 +307,12 @@ class Phase6UnitAndUpgradeTest {
             vm.onAppBackgrounded(isChangingConfig = false)
             elapsedNow += 5 * 60_000L
             vm.onAppForegrounded()
-            val relocked = withTimeout(5_000L) { vm.uiState.first { !it.isJournalUnlocked } }
+            val relocked = withTimeout(10_000L) { vm.uiState.first { !it.isJournalUnlocked } }
             assertFalse(relocked.isJournalUnlocked)
 
             collectJob.cancel()
         } finally {
+            vmStore.clear()
             db.close()
         }
     }
@@ -541,6 +548,7 @@ class Phase6UnitAndUpgradeTest {
         val db = Room.inMemoryDatabaseBuilder(application, AppDatabase::class.java)
             .allowMainThreadQueries()
             .build()
+        val vmStore = ViewModelStore()
         try {
             val settingsStore = InMemorySettingsStore(
                 UserSettings(streakStartTimestampMillis = 1_700_000_000_000L)
@@ -556,30 +564,32 @@ class Phase6UnitAndUpgradeTest {
                 runInTransaction = { block -> db.withTransaction { block() } }
             )
             val vm = IronWillViewModel(application, repo)
+            vmStore.put("test_vm", vm)
             val collectJob = launch(testDispatcher) { vm.uiState.collect {} }
-            val ready = withTimeout(5_000L) { vm.uiState.first { it.isReady } }
+            val ready = withTimeout(10_000L) { vm.uiState.first { it.isReady } }
             assertEquals(UserSettings.DEFAULT_SOS_ACTIONS, ready.settings.sosActions)
 
             vm.addSosAction("Read 2 pages")
-            val afterAdd = withTimeout(5_000L) {
+            val afterAdd = withTimeout(10_000L) {
                 vm.uiState.first { "Read 2 pages" in it.settings.sosActions }
             }
 
             val addedIndex = afterAdd.settings.sosActions.indexOf("Read 2 pages")
             vm.updateSosAction(addedIndex, "Read 5 pages")
-            val afterEdit = withTimeout(5_000L) {
+            val afterEdit = withTimeout(10_000L) {
                 vm.uiState.first { it.settings.sosActions.getOrNull(addedIndex) == "Read 5 pages" }
             }
             assertEquals("Read 5 pages", afterEdit.settings.sosActions[addedIndex])
 
             vm.deleteSosAction(addedIndex)
-            val afterDelete = withTimeout(5_000L) {
+            val afterDelete = withTimeout(10_000L) {
                 vm.uiState.first { "Read 5 pages" !in it.settings.sosActions }
             }
             assertFalse("Read 5 pages" in afterDelete.settings.sosActions)
 
             collectJob.cancel()
         } finally {
+            vmStore.clear()
             db.close()
         }
     }

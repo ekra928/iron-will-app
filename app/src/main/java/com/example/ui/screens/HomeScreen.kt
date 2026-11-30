@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
@@ -74,12 +75,18 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.local.MyWhyEntity
 import com.example.domain.DisciplineCatalog
 import com.example.ui.IronWillUiState
+import com.example.ui.LiveTimerState
 import com.example.ui.components.GlassCard
 import com.example.ui.components.ResetStreakConfirmationDialog
 import com.example.ui.components.StreakCircularTimer
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import com.example.ui.theme.LocalAppPalette
 import com.example.ui.theme.OutfitFontFamily
 import com.example.ui.theme.TextPrimary
@@ -90,6 +97,7 @@ import com.example.util.ShareProgressHelper
 @Composable
 fun HomeScreen(
     uiState: IronWillUiState,
+    liveTimerStateFlow: StateFlow<LiveTimerState>,
     onOpenAchievements: () -> Unit,
     onOpenDisciplineLevels: () -> Unit,
     onOpenCalendar: () -> Unit,
@@ -125,9 +133,11 @@ fun HomeScreen(
         modifier = modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 12.dp),
+            .padding(horizontal = 20.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
+        Spacer(modifier = Modifier.statusBarsPadding())
+        Spacer(modifier = Modifier.height(12.dp))
         // 1. TOP HEADER BAR
         Row(
             modifier = Modifier
@@ -184,10 +194,11 @@ fun HomeScreen(
                             isSharing = true
                             scope.launch {
                                 try {
+                                    val timerSnapshot = liveTimerStateFlow.value
                                     ShareProgressHelper.shareProgressImage(
                                         context = context,
-                                        elapsed = uiState.elapsed,
-                                        levelName = uiState.currentLevel.name,
+                                        elapsed = timerSnapshot.elapsed,
+                                        levelName = timerSnapshot.currentLevel.name,
                                         badgeLabel = uiState.settings.badgeLabel,
                                         quote = uiState.settings.customQuote,
                                         goalDays = uiState.settings.activeGoalDays,
@@ -218,41 +229,10 @@ fun HomeScreen(
         Spacer(modifier = Modifier.height(14.dp))
 
         // 2. DISCIPLINE LEVEL BUTTON ("Iron Will >")
-        Surface(
-            modifier = Modifier
-                .minimumInteractiveComponentSize()
-                .clip(RoundedCornerShape(50))
-                .clickable(onClick = onOpenDisciplineLevels)
-                .testTag("discipline_level_button"),
-            shape = RoundedCornerShape(50),
-            color = Color.White.copy(alpha = 0.12f),
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f))
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(Color(uiState.currentLevel.badgeColorHex))
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = uiState.currentLevel.name,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = TextPrimary
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                    contentDescription = "View Discipline Levels",
-                    tint = TextSecondary,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-        }
+        LiveLevelPill(
+            liveTimerStateFlow = liveTimerStateFlow,
+            onClick = onOpenDisciplineLevels
+        )
 
         Spacer(modifier = Modifier.height(14.dp))
 
@@ -307,11 +287,9 @@ fun HomeScreen(
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        // 4. MAIN STREAK CIRCULAR TIMER
-        StreakCircularTimer(
-            elapsed = uiState.elapsed,
-            goalDays = uiState.settings.activeGoalDays,
-            goalProgressFraction = uiState.goalProgressFraction,
+        // 4. MAIN STREAK CIRCULAR TIMER (isolated 1s recomposition)
+        LiveStreakCircularTimer(
+            liveTimerStateFlow = liveTimerStateFlow,
             diameter = 256.dp
         )
 
@@ -669,9 +647,8 @@ fun HomeScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    StatColumn(
-                        label = "Best Streak",
-                        value = DisciplineCatalog.formatDurationReadable(uiState.bestStreakMillis),
+                    LiveBestStreakStat(
+                        liveTimerStateFlow = liveTimerStateFlow,
                         modifier = Modifier.weight(1f)
                     )
                     StatColumn(
@@ -688,13 +665,13 @@ fun HomeScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(88.dp))
     }
 
     // RESET CONFIRMATION DIALOG
     if (showResetDialog) {
-        ResetStreakConfirmationDialog(
-            elapsed = uiState.elapsed,
+        HomeResetDialog(
+            liveTimerStateFlow = liveTimerStateFlow,
             myWhyReasons = uiState.myWhyReasons,
             onDismiss = { showResetDialog = false },
             onConfirmReset = { note ->
@@ -716,6 +693,99 @@ fun HomeScreen(
             }
         )
     }
+}
+
+@Composable
+private fun LiveLevelPill(
+    liveTimerStateFlow: StateFlow<LiveTimerState>,
+    onClick: () -> Unit
+) {
+    val level by remember(liveTimerStateFlow) {
+        liveTimerStateFlow.map { it.currentLevel }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = liveTimerStateFlow.value.currentLevel)
+
+    Surface(
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(50))
+            .clickable(onClick = onClick)
+            .testTag("discipline_level_button"),
+        shape = RoundedCornerShape(50),
+        color = Color.White.copy(alpha = 0.12f),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f))
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(Color(level.badgeColorHex))
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = level.name,
+                style = MaterialTheme.typography.titleMedium,
+                color = TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                contentDescription = "View Discipline Levels",
+                tint = TextSecondary,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun LiveStreakCircularTimer(
+    liveTimerStateFlow: StateFlow<LiveTimerState>,
+    diameter: androidx.compose.ui.unit.Dp
+) {
+    val liveTimer by liveTimerStateFlow.collectAsStateWithLifecycle()
+    StreakCircularTimer(
+        elapsed = liveTimer.elapsed,
+        goalDays = liveTimer.activeGoalDays,
+        goalProgressFraction = liveTimer.goalProgressFraction,
+        diameter = diameter
+    )
+}
+
+@Composable
+private fun LiveBestStreakStat(
+    liveTimerStateFlow: StateFlow<LiveTimerState>,
+    modifier: Modifier = Modifier
+) {
+    val bestMillis by remember(liveTimerStateFlow) {
+        liveTimerStateFlow.map { it.bestStreakMillis }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = liveTimerStateFlow.value.bestStreakMillis)
+    StatColumn(
+        label = "Best Streak",
+        value = DisciplineCatalog.formatDurationReadable(bestMillis),
+        modifier = modifier
+    )
+}
+
+@Composable
+private fun HomeResetDialog(
+    liveTimerStateFlow: StateFlow<LiveTimerState>,
+    myWhyReasons: List<MyWhyEntity>,
+    onDismiss: () -> Unit,
+    onConfirmReset: (String) -> Unit
+) {
+    val liveTimer by liveTimerStateFlow.collectAsStateWithLifecycle()
+    ResetStreakConfirmationDialog(
+        elapsed = liveTimer.elapsed,
+        myWhyReasons = myWhyReasons,
+        onDismiss = onDismiss,
+        onConfirmReset = onConfirmReset
+    )
 }
 
 @Composable

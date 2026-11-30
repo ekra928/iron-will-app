@@ -15,11 +15,14 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -149,6 +152,40 @@ fun GlassCard(
             content = content
         )
     }
+}
+
+@Composable
+fun StatusBarTopScrim(modifier: Modifier = Modifier) {
+    val palette = LocalAppPalette.current
+    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(statusTop + 26.dp)
+            .background(
+                Brush.verticalGradient(
+                    0.0f to palette.skyTop.copy(alpha = 0.92f),
+                    0.55f to palette.skyTop.copy(alpha = 0.65f),
+                    1.0f to Color.Transparent
+                )
+            )
+    )
+}
+
+@Composable
+fun ScrollTopFadeScrim(modifier: Modifier = Modifier) {
+    val palette = LocalAppPalette.current
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(18.dp)
+            .background(
+                Brush.verticalGradient(
+                    0.0f to palette.skyTop.copy(alpha = 0.85f),
+                    1.0f to Color.Transparent
+                )
+            )
+    )
 }
 
 @Composable

@@ -7,9 +7,12 @@ import com.example.data.preferences.UserSettings
 import com.example.domain.DailyScoreCalculator
 import com.example.domain.DisciplineCatalog
 import com.example.domain.ElapsedStreakTime
+import com.example.notifications.NotificationHelper
 import com.example.ui.IronWillUiState
+import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.ZonedDateTime
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -218,14 +221,98 @@ class ExampleUnitTest {
     }
 
     @Test
+    fun dailyScoreCalculator_setsStreakAndGoalPointsToZeroImmediatelyOnReset() {
+        val zone = ZoneId.systemDefault()
+        val today = LocalDate.now()
+        val nowMillis = today.atTime(15, 0).atZone(zone).toInstant().toEpochMilli()
+        val archivedStreak = StreakRecordEntity(
+            id = 10L,
+            startTimestampMillis = today.minusDays(20).atStartOfDay(zone).toInstant().toEpochMilli(),
+            endTimestampMillis = nowMillis,
+            durationMillis = 20L * 86_400_000L,
+            peakLevelName = "Iron Will"
+        )
+
+        val breakdown = DailyScoreCalculator.calculateForDate(
+            date = today,
+            streakStartMillis = nowMillis,
+            streakHistory = listOf(archivedStreak),
+            journalEntries = emptyList(),
+            goals = emptyList(),
+            activeGoalDays = 30,
+            nowMillis = nowMillis
+        )
+
+        assertEquals(0, breakdown.streakPoints)
+        assertEquals(0, breakdown.goalPoints)
+        assertEquals(0, breakdown.totalScore)
+    }
+
+    @Test
     fun formatDurationReadable_formatsSecondsMinutesHoursAndDaysAccurately() {
         assertEquals("0m 0s", DisciplineCatalog.formatDurationReadable(0L))
         assertEquals("0m 0s", DisciplineCatalog.formatDurationReadable(-5_000L))
-        assertEquals("0m 45s", DisciplineCatalog.formatDurationReadable(45_000L))
-        assertEquals("1h 1m", DisciplineCatalog.formatDurationReadable(3_661_000L))
+        assertEquals("0m 59s", DisciplineCatalog.formatDurationReadable(59_000L))
+        assertEquals("1m 1s", DisciplineCatalog.formatDurationReadable(61_000L))
         assertEquals(
-            "2d 3h 4m",
-            DisciplineCatalog.formatDurationReadable((2L * 86_400_000L) + (3L * 3_600_000L) + (4L * 60_000L))
+            "3h 5m",
+            DisciplineCatalog.formatDurationReadable((3L * 3_600_000L) + (5L * 60_000L))
         )
+        assertEquals(
+            "2d 4h 10m",
+            DisciplineCatalog.formatDurationReadable((2L * 86_400_000L) + (4L * 3_600_000L) + (10L * 60_000L))
+        )
+    }
+
+    @Test
+    fun notificationHelper_computesNextTriggerMillisForUpcomingPassedAndDstTransitions() {
+        val nyZone = ZoneId.of("America/New_York")
+
+        // Upcoming today (10:00 -> 20:30 same day)
+        val morning = ZonedDateTime.of(2026, 6, 10, 10, 0, 0, 0, nyZone)
+        val triggerSameDay = NotificationHelper.computeNextReminderTriggerMillis(
+            hour = 20,
+            minute = 30,
+            nowMillis = morning.toInstant().toEpochMilli(),
+            zoneId = nyZone
+        )
+        val expectedSameDay = ZonedDateTime.of(2026, 6, 10, 20, 30, 0, 0, nyZone)
+        assertEquals(expectedSameDay.toInstant().toEpochMilli(), triggerSameDay)
+
+        // Already passed today (10:00 -> 08:15 tomorrow)
+        val triggerNextDay = NotificationHelper.computeNextReminderTriggerMillis(
+            hour = 8,
+            minute = 15,
+            nowMillis = morning.toInstant().toEpochMilli(),
+            zoneId = nyZone
+        )
+        val expectedNextDay = ZonedDateTime.of(2026, 6, 11, 8, 15, 0, 0, nyZone)
+        assertEquals(expectedNextDay.toInstant().toEpochMilli(), triggerNextDay)
+
+        // DST Spring Forward (2026-03-08 02:00 jumps to 03:00; 21:00 on Mar 7 -> 09:00 on Mar 8 is 11h, not 12h)
+        val beforeSpringDst = ZonedDateTime.of(2026, 3, 7, 21, 0, 0, 0, nyZone)
+        val springTrigger = NotificationHelper.computeNextReminderTriggerMillis(
+            hour = 9,
+            minute = 0,
+            nowMillis = beforeSpringDst.toInstant().toEpochMilli(),
+            zoneId = nyZone
+        )
+        val springZoned = Instant.ofEpochMilli(springTrigger).atZone(nyZone)
+        assertEquals(8, springZoned.dayOfMonth)
+        assertEquals(9, springZoned.hour)
+        assertEquals(0, springZoned.minute)
+
+        // DST Fall Back (2026-11-01 02:00 repeats; 21:00 on Oct 31 -> 09:00 on Nov 1 keeps wall-clock 09:00)
+        val beforeFallDst = ZonedDateTime.of(2026, 10, 31, 21, 0, 0, 0, nyZone)
+        val fallTrigger = NotificationHelper.computeNextReminderTriggerMillis(
+            hour = 9,
+            minute = 0,
+            nowMillis = beforeFallDst.toInstant().toEpochMilli(),
+            zoneId = nyZone
+        )
+        val fallZoned = Instant.ofEpochMilli(fallTrigger).atZone(nyZone)
+        assertEquals(1, fallZoned.dayOfMonth)
+        assertEquals(9, fallZoned.hour)
+        assertEquals(0, fallZoned.minute)
     }
 }

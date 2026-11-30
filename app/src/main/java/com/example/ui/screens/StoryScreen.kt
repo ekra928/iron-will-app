@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -31,19 +32,14 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -70,6 +66,7 @@ import com.example.security.JournalCryptoManager
 import com.example.ui.IronWillUiState
 import com.example.ui.components.DeviceLockGate
 import com.example.ui.components.GlassCard
+import com.example.ui.components.ScrollTopFadeScrim
 import com.example.ui.theme.LocalAppPalette
 import com.example.ui.theme.SuccessEmerald
 import com.example.ui.theme.TextPrimary
@@ -79,8 +76,7 @@ import com.example.util.ClipboardHelper
 @Composable
 fun StoryScreen(
     uiState: IronWillUiState,
-    onAddJournalEntry: (title: String, content: String, category: String, mood: String) -> Unit,
-    onUpdateJournalEntry: (JournalEntryEntity) -> Unit,
+    onOpenJournalEditor: (entryId: Long?) -> Unit,
     onDeleteJournalEntry: (Long) -> Unit,
     onDeleteStreakRecord: (Long) -> Unit,
     onBiometricUnlocked: () -> Unit,
@@ -98,11 +94,6 @@ fun StoryScreen(
     val context = LocalContext.current
     var selectedSection by rememberSaveable { mutableIntStateOf(0) } // 0 = Journal, 1 = Streak History
     var selectedCategoryFilter by rememberSaveable { mutableStateOf("All") }
-    var showEditorDialog by rememberSaveable { mutableStateOf(false) }
-    var editingEntryId by rememberSaveable { mutableStateOf<Long?>(null) }
-    val editingEntry = remember(editingEntryId, uiState.journalEntries) {
-        editingEntryId?.let { id -> uiState.journalEntries.firstOrNull { it.id == id } }
-    }
 
     val categories = listOf("All", "Note", "Victory", "Urge Overcome", "Reflection")
     val filteredJournal = remember(uiState.journalEntries, selectedCategoryFilter) {
@@ -116,7 +107,9 @@ fun StoryScreen(
     val journalLocked = uiState.settings.deviceLockEnabled && !uiState.isJournalUnlocked
 
     Box(
-        modifier = modifier.fillMaxSize(),
+        modifier = modifier
+            .fillMaxSize()
+            .statusBarsPadding(),
         contentAlignment = Alignment.TopCenter
     ) {
         Column(
@@ -335,44 +328,48 @@ fun StoryScreen(
                                 .weight(1f)
                         )
                     } else {
-                        LazyColumn(
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .weight(1f),
-                            contentPadding = PaddingValues(bottom = 88.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                                .weight(1f)
                         ) {
-                            items(filteredJournal, key = { it.id }) { entry ->
-                                JournalEntryCard(
-                                    entry = entry,
-                                    onCopy = {
-                                        onTouchSession()
-                                        val copyBody = buildString {
-                                            append(entry.title)
-                                            if (entry.content.isNotBlank()) {
-                                                append("\n\n")
-                                                append(entry.content)
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(top = 8.dp, bottom = 96.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                items(filteredJournal, key = { it.id }) { entry ->
+                                    JournalEntryCard(
+                                        entry = entry,
+                                        onCopy = {
+                                            onTouchSession()
+                                            val copyBody = buildString {
+                                                append(entry.title)
+                                                if (entry.content.isNotBlank()) {
+                                                    append("\n\n")
+                                                    append(entry.content)
+                                                }
                                             }
+                                            ClipboardHelper.copyText(
+                                                context = context,
+                                                label = "Journal Entry",
+                                                text = copyBody,
+                                                isSensitive = true
+                                            )
+                                            onShowMessage("Journal entry copied to clipboard.")
+                                        },
+                                        onEdit = {
+                                            onTouchSession()
+                                            onOpenJournalEditor(entry.id)
+                                        },
+                                        onDelete = {
+                                            onTouchSession()
+                                            onDeleteJournalEntry(entry.id)
                                         }
-                                        ClipboardHelper.copyText(
-                                            context = context,
-                                            label = "Journal Entry",
-                                            text = copyBody,
-                                            isSensitive = true
-                                        )
-                                        onShowMessage("Journal entry copied to clipboard.")
-                                    },
-                                    onEdit = {
-                                        onTouchSession()
-                                        editingEntryId = entry.id
-                                        showEditorDialog = true
-                                    },
-                                    onDelete = {
-                                        onTouchSession()
-                                        onDeleteJournalEntry(entry.id)
-                                    }
-                                )
+                                    )
+                                }
                             }
+                            ScrollTopFadeScrim(modifier = Modifier.align(Alignment.TopCenter))
                         }
                     }
                 }
@@ -387,19 +384,24 @@ fun StoryScreen(
                             .weight(1f)
                     )
                 } else {
-                    LazyColumn(
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .weight(1f),
-                        contentPadding = PaddingValues(bottom = 88.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                            .weight(1f)
                     ) {
-                        items(uiState.streakHistory, key = { it.id }) { record ->
-                            StreakRecordCard(
-                                record = record,
-                                onDelete = { onDeleteStreakRecord(record.id) }
-                            )
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(top = 8.dp, bottom = 88.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            items(uiState.streakHistory, key = { it.id }) { record ->
+                                StreakRecordCard(
+                                    record = record,
+                                    onDelete = { onDeleteStreakRecord(record.id) }
+                                )
+                            }
                         }
+                        ScrollTopFadeScrim(modifier = Modifier.align(Alignment.TopCenter))
                     }
                 }
             }
@@ -409,8 +411,7 @@ fun StoryScreen(
             FloatingActionButton(
                 onClick = {
                     onTouchSession()
-                    editingEntryId = null
-                    showEditorDialog = true
+                    onOpenJournalEditor(null)
                 },
                 containerColor = palette.primaryAccent,
                 contentColor = Color.White,
@@ -422,33 +423,6 @@ fun StoryScreen(
                 Icon(Icons.Rounded.Add, contentDescription = "Write Journal Entry")
             }
         }
-    }
-
-    if (showEditorDialog) {
-        JournalEditorDialog(
-            initialEntry = editingEntry,
-            onDismiss = {
-                showEditorDialog = false
-                editingEntryId = null
-            },
-            onSave = { title, content, category, mood ->
-                val existing = editingEntry
-                if (existing == null) {
-                    onAddJournalEntry(title, content, category, mood)
-                } else {
-                    onUpdateJournalEntry(
-                        existing.copy(
-                            title = title.trim().ifEmpty { "Daily Reflection" },
-                            content = content.trim(),
-                            category = category,
-                            mood = mood
-                        )
-                    )
-                }
-                showEditorDialog = false
-                editingEntryId = null
-            }
-        )
     }
 }
 
@@ -678,89 +652,4 @@ private fun EmptyStoryPlaceholder(
             textAlign = TextAlign.Center
         )
     }
-}
-
-@Composable
-private fun JournalEditorDialog(
-    initialEntry: JournalEntryEntity?,
-    onDismiss: () -> Unit,
-    onSave: (title: String, content: String, category: String, mood: String) -> Unit
-) {
-    val palette = LocalAppPalette.current
-    var title by rememberSaveable { mutableStateOf(initialEntry?.title ?: "") }
-    var content by rememberSaveable { mutableStateOf(initialEntry?.content ?: "") }
-    var category by rememberSaveable { mutableStateOf(initialEntry?.category ?: "Note") }
-    var mood by rememberSaveable { mutableStateOf(initialEntry?.mood ?: "Focused") }
-
-    val categoryOptions = listOf("Note", "Victory", "Urge Overcome", "Reflection")
-    val moodOptions = listOf("Focused", "Resilient", "Calm", "Tested", "Grateful")
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = palette.surfaceCardElevated,
-        titleContentColor = TextPrimary,
-        textContentColor = TextSecondary,
-        title = {
-            Text(
-                text = if (initialEntry == null) "New Story Entry" else "Edit Story Entry",
-                style = MaterialTheme.typography.titleLarge
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = { title = it },
-                    label = { Text("Headline") },
-                    placeholder = { Text("e.g. Stayed calm under pressure") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = content,
-                    onValueChange = { content = it },
-                    label = { Text("Thoughts & Reflections") },
-                    placeholder = { Text("Write what helped you stay strong today...") },
-                    minLines = 3,
-                    maxLines = 5,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Text("Category", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(categoryOptions) { cat ->
-                        FilterChip(
-                            selected = category == cat,
-                            onClick = { category = cat },
-                            label = { Text(cat) }
-                        )
-                    }
-                }
-                Text("Mindset", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(moodOptions) { m ->
-                        FilterChip(
-                            selected = mood == m,
-                            onClick = { mood = m },
-                            label = { Text(m) }
-                        )
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onSave(title, content, category, mood) },
-                enabled = title.isNotBlank() || content.isNotBlank(),
-                colors = ButtonDefaults.buttonColors(containerColor = palette.primaryAccent),
-                modifier = Modifier.testTag("save_journal_button")
-            ) {
-                Text("Save Entry", color = Color.White)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel", color = TextSecondary)
-            }
-        }
-    )
 }

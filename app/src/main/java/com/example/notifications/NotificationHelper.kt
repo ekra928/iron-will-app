@@ -15,7 +15,9 @@ import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.domain.DisciplineCatalog
-import java.util.Calendar
+import java.time.Instant
+import java.time.LocalDateTime
+import java.time.ZoneId
 
 object NotificationHelper {
 
@@ -125,7 +127,37 @@ object NotificationHelper {
         }
     }
 
-    fun scheduleDailyReminder(context: Context, enabled: Boolean, hour: Int, minute: Int) {
+    fun computeNextReminderTriggerMillis(
+        hour: Int,
+        minute: Int,
+        nowMillis: Long = System.currentTimeMillis(),
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): Long {
+        val safeHour = hour.coerceIn(0, 23)
+        val safeMinute = minute.coerceIn(0, 59)
+        val nowZoned = Instant.ofEpochMilli(nowMillis).atZone(zoneId)
+        val todayCandidate = LocalDateTime.of(
+            nowZoned.toLocalDate(),
+            java.time.LocalTime.of(safeHour, safeMinute)
+        ).atZone(zoneId)
+        val target = if (todayCandidate.toInstant().toEpochMilli() > nowMillis) {
+            todayCandidate
+        } else {
+            LocalDateTime.of(
+                nowZoned.toLocalDate().plusDays(1),
+                java.time.LocalTime.of(safeHour, safeMinute)
+            ).atZone(zoneId)
+        }
+        return target.toInstant().toEpochMilli()
+    }
+
+    fun scheduleDailyReminder(
+        context: Context,
+        enabled: Boolean,
+        hour: Int,
+        minute: Int,
+        nowMillis: Long = System.currentTimeMillis()
+    ) {
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val intent = Intent(context, ReminderReceiver::class.java)
         val pendingIntent = PendingIntent.getBroadcast(
@@ -139,20 +171,16 @@ object NotificationHelper {
 
         if (!enabled) return
 
-        val calendar = Calendar.getInstance().apply {
-            set(Calendar.HOUR_OF_DAY, hour.coerceIn(0, 23))
-            set(Calendar.MINUTE, minute.coerceIn(0, 59))
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-            if (timeInMillis <= System.currentTimeMillis()) {
-                add(Calendar.DAY_OF_YEAR, 1)
-            }
-        }
+        val triggerAtMillis = computeNextReminderTriggerMillis(
+            hour = hour,
+            minute = minute,
+            nowMillis = nowMillis,
+            zoneId = ZoneId.systemDefault()
+        )
 
-        alarmManager.setInexactRepeating(
+        alarmManager.setAndAllowWhileIdle(
             AlarmManager.RTC_WAKEUP,
-            calendar.timeInMillis,
-            AlarmManager.INTERVAL_DAY,
+            triggerAtMillis,
             pendingIntent
         )
     }

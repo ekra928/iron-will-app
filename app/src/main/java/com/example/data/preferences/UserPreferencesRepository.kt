@@ -49,6 +49,16 @@ data class UserSettings(
     }
 }
 
+data class JournalDraft(
+    val title: String = "",
+    val content: String = "",
+    val category: String = "Note",
+    val mood: String = "Focused"
+) {
+    val hasContent: Boolean
+        get() = title.isNotBlank() || content.isNotBlank()
+}
+
 interface SettingsStore {
     val userSettings: Flow<UserSettings>
     suspend fun ensureInitialized(defaultNowMillis: Long = System.currentTimeMillis())
@@ -70,6 +80,9 @@ interface SettingsStore {
     suspend fun setSosActions(actions: List<String>)
     suspend fun restoreSettings(settings: UserSettings)
     suspend fun resetAll(nowMillis: Long = System.currentTimeMillis())
+    suspend fun getJournalDraft(): JournalDraft? = null
+    suspend fun saveJournalDraft(draft: JournalDraft) {}
+    suspend fun clearJournalDraft() {}
 }
 
 class UserPreferencesRepository(private val context: Context) : SettingsStore {
@@ -93,6 +106,10 @@ class UserPreferencesRepository(private val context: Context) : SettingsStore {
         val JOURNAL_LOCK_TIMEOUT_MIN = intPreferencesKey("journal_lock_timeout_min")
         val REDUCE_MOTION = booleanPreferencesKey("reduce_motion")
         val SOS_ACTIONS_JSON = stringPreferencesKey("sos_actions_json")
+        val JOURNAL_DRAFT_TITLE = stringPreferencesKey("journal_draft_title")
+        val JOURNAL_DRAFT_CONTENT = stringPreferencesKey("journal_draft_content")
+        val JOURNAL_DRAFT_CATEGORY = stringPreferencesKey("journal_draft_category")
+        val JOURNAL_DRAFT_MOOD = stringPreferencesKey("journal_draft_mood")
     }
 
     // Legacy PIN preference keys silently scrubbed during upgrade so users are never locked out.
@@ -295,6 +312,39 @@ class UserPreferencesRepository(private val context: Context) : SettingsStore {
         context.dataStore.edit { prefs ->
             prefs.clear()
             prefs[Keys.STREAK_START_MILLIS] = nowMillis
+        }
+    }
+
+    override suspend fun getJournalDraft(): JournalDraft? {
+        val prefs = context.dataStore.data.first()
+        val title = prefs[Keys.JOURNAL_DRAFT_TITLE]
+        val content = prefs[Keys.JOURNAL_DRAFT_CONTENT]
+        val category = prefs[Keys.JOURNAL_DRAFT_CATEGORY]
+        val mood = prefs[Keys.JOURNAL_DRAFT_MOOD]
+        if (title == null && content == null) return null
+        return JournalDraft(
+            title = title.orEmpty(),
+            content = content.orEmpty(),
+            category = category ?: "Note",
+            mood = mood ?: "Focused"
+        )
+    }
+
+    override suspend fun saveJournalDraft(draft: JournalDraft) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.JOURNAL_DRAFT_TITLE] = draft.title
+            prefs[Keys.JOURNAL_DRAFT_CONTENT] = draft.content
+            prefs[Keys.JOURNAL_DRAFT_CATEGORY] = draft.category
+            prefs[Keys.JOURNAL_DRAFT_MOOD] = draft.mood
+        }
+    }
+
+    override suspend fun clearJournalDraft() {
+        context.dataStore.edit { prefs ->
+            prefs.remove(Keys.JOURNAL_DRAFT_TITLE)
+            prefs.remove(Keys.JOURNAL_DRAFT_CONTENT)
+            prefs.remove(Keys.JOURNAL_DRAFT_CATEGORY)
+            prefs.remove(Keys.JOURNAL_DRAFT_MOOD)
         }
     }
 

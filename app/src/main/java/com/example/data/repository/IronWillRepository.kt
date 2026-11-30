@@ -11,6 +11,7 @@ import com.example.data.local.MyWhyDao
 import com.example.data.local.MyWhyEntity
 import com.example.data.local.StreakRecordDao
 import com.example.data.local.StreakRecordEntity
+import com.example.data.preferences.JournalDraft
 import com.example.data.preferences.SettingsStore
 import com.example.data.preferences.UserSettings
 import com.example.domain.DailyScoreCalculator
@@ -345,6 +346,62 @@ class IronWillRepository(
 
     suspend fun deleteStreakRecord(id: Long) {
         streakRecordDao.deleteRecordById(id)
+    }
+
+    suspend fun loadJournalDraft(): JournalDraft? = withContext(Dispatchers.Default) {
+        val stored = preferences.getJournalDraft() ?: return@withContext null
+        val decodedTitle = if (stored.title.isEmpty()) {
+            ""
+        } else {
+            when (val res = journalCrypto.decrypt(stored.title)) {
+                is DecryptionResult.Success -> res.plaintext
+                is DecryptionResult.Failure -> return@withContext null
+            }
+        }
+        val decodedContent = if (stored.content.isEmpty()) {
+            ""
+        } else {
+            when (val res = journalCrypto.decrypt(stored.content)) {
+                is DecryptionResult.Success -> res.plaintext
+                is DecryptionResult.Failure -> return@withContext null
+            }
+        }
+        JournalDraft(
+            title = decodedTitle,
+            content = decodedContent,
+            category = stored.category,
+            mood = stored.mood
+        ).takeIf { it.hasContent }
+    }
+
+    suspend fun saveJournalDraft(draft: JournalDraft) = withContext(Dispatchers.Default) {
+        if (!draft.hasContent) {
+            preferences.clearJournalDraft()
+            return@withContext
+        }
+        val encTitle = if (draft.title.isEmpty()) {
+            ""
+        } else {
+            when (val res = journalCrypto.encryptResult(draft.title)) {
+                is EncryptionResult.Success -> res.value
+                is EncryptionResult.Failure -> return@withContext
+            }
+        }
+        val encContent = if (draft.content.isEmpty()) {
+            ""
+        } else {
+            when (val res = journalCrypto.encryptResult(draft.content)) {
+                is EncryptionResult.Success -> res.value
+                is EncryptionResult.Failure -> return@withContext
+            }
+        }
+        preferences.saveJournalDraft(
+            draft.copy(title = encTitle, content = encContent)
+        )
+    }
+
+    suspend fun clearJournalDraft() {
+        preferences.clearJournalDraft()
     }
 
     suspend fun markAchievementsUnlocked(ids: Set<String>) {

@@ -11,6 +11,7 @@ import com.example.data.local.GoalMilestoneEntity
 import com.example.data.local.JournalEntryEntity
 import com.example.data.local.MyWhyEntity
 import com.example.data.local.StreakRecordEntity
+import com.example.data.preferences.JournalDraft
 import com.example.data.preferences.UserSettings
 import com.example.data.repository.ExportBackupResult
 import com.example.data.repository.ImportBackupSummary
@@ -34,12 +35,24 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+
+data class LiveTimerState(
+    val elapsed: ElapsedStreakTime = ElapsedStreakTime(0L, 0L, 0L, 0L, 0L),
+    val activeGoalDays: Int = 30,
+    val goalProgressFraction: Float = 0f,
+    val goalRemainingDays: Long = 30L,
+    val bestStreakMillis: Long = 0L,
+    val currentLevel: DisciplineLevel = DisciplineCatalog.levels.first(),
+    val nextLevel: DisciplineLevel? = DisciplineCatalog.levels.getOrNull(1)
+)
 
 data class IronWillUiState(
     val isReady: Boolean = false,
@@ -153,12 +166,42 @@ class IronWillViewModel(
         )
     }
 
+    private val timerConfigFlow = repository.userSettings
+        .map { Triple(it.streakStartTimestampMillis, it.activeGoalDays, it.bestStreakMillis) }
+        .distinctUntilChanged()
+
+    val liveTimerState: StateFlow<LiveTimerState> = combine(
+        timerConfigFlow,
+        tickerFlow
+    ) { (rawStartMillis, goalDays, storedBestMillis), nowMillis ->
+        val startMillis = if (rawStartMillis > 0L) rawStartMillis else nowMillis
+        val elapsed = ElapsedStreakTime.fromTimestamps(startMillis, nowMillis)
+        val safeGoalDays = goalDays.coerceAtLeast(1)
+        val targetMillis = safeGoalDays * 86_400_000.0
+        val progressFraction = (elapsed.totalMillis.toDouble() / targetMillis).toFloat().coerceIn(0f, 1f)
+        val remainingMillis = (safeGoalDays * 86_400_000L - elapsed.totalMillis).coerceAtLeast(0L)
+        val remainingDays = (remainingMillis + 86_399_999L) / 86_400_000L
+        LiveTimerState(
+            elapsed = elapsed,
+            activeGoalDays = safeGoalDays,
+            goalProgressFraction = progressFraction,
+            goalRemainingDays = remainingDays,
+            bestStreakMillis = maxOf(storedBestMillis, elapsed.totalMillis),
+            currentLevel = DisciplineCatalog.currentLevelForDays(elapsed.days),
+            nextLevel = DisciplineCatalog.nextLevelForDays(elapsed.days)
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = LiveTimerState()
+    )
+
     val uiState: StateFlow<IronWillUiState> = combine(
         baseDataFlow,
-        tickerFlow,
         snackbarMessageFlow,
         securitySessionFlow
-    ) { data, nowMillis, snackbar, session ->
+    ) { data, snackbar, session ->
+        val nowMillis = System.currentTimeMillis()
         val startMillis = if (data.settings.streakStartTimestampMillis > 0L) {
             data.settings.streakStartTimestampMillis
         } else {
@@ -243,29 +286,48 @@ class IronWillViewModel(
     @OptIn(ExperimentalCoroutinesApi::class)
     private fun observeMilestonesAndAchievements() {
         var lastPersistedScoreKey = ""
+        val milestoneTicksFlow = liveTimerState
+            .map { it.elapsed.totalHours to it.elapsed.days }
+            .distinctUntilChanged()
         viewModelScope.launch {
             isAppForegroundFlow
                 .flatMapLatest { inForeground ->
-                    if (inForeground) uiState else emptyFlow()
+                    if (inForeground) {
+                        combine(uiState, milestoneTicksFlow) { state, _ -> state }
+                    } else {
+                        emptyFlow()
+                    }
                 }
                 .collect { state ->
                     if (!state.isReady) return@collect
 
                     runCatching {
-                        val scoreKey = "${state.todayScore.dateIso}:${state.todayScore.totalScore}:${state.todayScore.streakPoints}:${state.todayScore.journalPoints}:${state.todayScore.goalPoints}"
+                        val nowMillis = System.currentTimeMillis()
+                        val startMillis = state.settings.streakStartTimestampMillis
+                        val currentElapsed = ElapsedStreakTime.fromTimestamps(startMillis, nowMillis)
+                        val todayBreakdown = DailyScoreCalculator.calculateForDate(
+                            date = LocalDate.now(),
+                            streakStartMillis = startMillis,
+                            streakHistory = state.streakHistory,
+                            journalEntries = state.journalEntries,
+                            goals = state.goals,
+                            activeGoalDays = state.settings.activeGoalDays,
+                            nowMillis = nowMillis
+                        )
+                        val scoreKey = "${todayBreakdown.dateIso}:${todayBreakdown.totalScore}:${todayBreakdown.streakPoints}:${todayBreakdown.journalPoints}:${todayBreakdown.goalPoints}"
                         if (scoreKey != lastPersistedScoreKey) {
                             lastPersistedScoreKey = scoreKey
-                            repository.upsertDailyScore(DailyScoreCalculator.toEntity(state.todayScore))
+                            repository.upsertDailyScore(DailyScoreCalculator.toEntity(todayBreakdown))
                         }
 
-                        if (state.elapsed.totalMillis > state.settings.bestStreakMillis + 60_000L) {
-                            repository.updateBestStreakIfNeeded(state.elapsed.totalMillis)
+                        if (currentElapsed.totalMillis > state.settings.bestStreakMillis + 60_000L) {
+                            repository.updateBestStreakIfNeeded(currentElapsed.totalMillis)
                         }
 
                         val alreadyStored = state.settings.unlockedAchievementIds
                         val newlyUnlocked = mutableListOf<AchievementDef>()
                         val bestHours = maxOf(
-                            state.elapsed.totalHours,
+                            currentElapsed.totalHours,
                             state.settings.bestStreakMillis / (1000L * 60L * 60L)
                         )
 
@@ -292,7 +354,7 @@ class IronWillViewModel(
                         }
 
                         val goalDays = state.settings.activeGoalDays
-                        if (goalDays > 0 && state.elapsed.days >= goalDays && state.settings.goalNotifiedDays < goalDays) {
+                        if (goalDays > 0 && currentElapsed.days >= goalDays && state.settings.goalNotifiedDays < goalDays) {
                             repository.markGoalNotified(goalDays)
                             state.goals.firstOrNull { it.targetDays == goalDays && !it.isCompleted }?.let { goal ->
                                 repository.markGoalCompleted(goal)
@@ -380,12 +442,37 @@ class IronWillViewModel(
     fun addJournalEntry(title: String, content: String, category: String, mood: String) {
         touchJournalSession()
         viewModelScope.launch {
-            val currentDays = uiState.value.elapsed.days.toInt()
+            val startMillis = uiState.value.settings.streakStartTimestampMillis
+            val currentDays = ElapsedStreakTime.fromTimestamps(startMillis, System.currentTimeMillis()).days.toInt()
             val result = repository.addJournalEntry(title, content, category, mood, currentDays)
+            if (result.isSuccess) {
+                repository.clearJournalDraft()
+            }
             snackbarMessageFlow.value = result.fold(
                 onSuccess = { "Story entry saved." },
                 onFailure = { "Unable to encrypt journal entry using Android Keystore." }
             )
+        }
+    }
+
+    suspend fun loadJournalDraft(): JournalDraft? = repository.loadJournalDraft()
+
+    fun saveJournalDraft(title: String, content: String, category: String, mood: String) {
+        viewModelScope.launch {
+            repository.saveJournalDraft(
+                JournalDraft(
+                    title = title,
+                    content = content,
+                    category = category,
+                    mood = mood
+                )
+            )
+        }
+    }
+
+    fun clearJournalDraft() {
+        viewModelScope.launch {
+            repository.clearJournalDraft()
         }
     }
 

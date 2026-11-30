@@ -1,9 +1,12 @@
 package com.example.ui
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.background
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -14,13 +17,13 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.EmojiEvents
@@ -34,7 +37,6 @@ import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
@@ -42,8 +44,10 @@ import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -52,33 +56,35 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import android.app.Activity
-import android.content.Context
-import android.content.ContextWrapper
-import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
 import com.example.ui.components.AtmosphericBackground
+import com.example.ui.components.StatusBarTopScrim
 import com.example.ui.screens.AchievementsScreen
 import com.example.ui.screens.CalendarHeatmapScreen
 import com.example.ui.screens.DisciplineLevelsScreen
 import com.example.ui.screens.GoalScreen
 import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.JournalEditorScreen
 import com.example.ui.screens.MyWhyScreen
 import com.example.ui.screens.ProgressReportScreen
 import com.example.ui.screens.SettingsScreen
@@ -100,6 +106,10 @@ object Routes {
     const val PROGRESS_REPORT = "progress_report"
     const val SOS = "sos"
     const val MY_WHY = "my_why"
+    const val JOURNAL_EDITOR = "journal_editor?entryId={entryId}"
+
+    fun journalEditor(entryId: Long?): String =
+        if (entryId != null) "journal_editor?entryId=$entryId" else "journal_editor"
 }
 
 private data class NavTab(
@@ -111,10 +121,10 @@ private data class NavTab(
 )
 
 private val bottomNavTabs = listOf(
-    NavTab(Routes.HOME, "No Relapse", Icons.Rounded.Home, Icons.Outlined.Home, "nav_home"),
+    NavTab(Routes.HOME, "Home", Icons.Rounded.Home, Icons.Outlined.Home, "nav_home"),
     NavTab(Routes.GOAL, "Goal", Icons.Rounded.Flag, Icons.Outlined.Flag, "nav_goal"),
     NavTab(Routes.STORY, "Story", Icons.Rounded.AutoStories, Icons.Outlined.AutoStories, "nav_story"),
-    NavTab(Routes.ACHIEVEMENTS, "Achievements", Icons.Rounded.EmojiEvents, Icons.Outlined.EmojiEvents, "nav_achievements"),
+    NavTab(Routes.ACHIEVEMENTS, "Badges", Icons.Rounded.EmojiEvents, Icons.Outlined.EmojiEvents, "nav_achievements"),
     NavTab(Routes.SETTINGS, "Settings", Icons.Rounded.Settings, Icons.Outlined.Settings, "nav_settings")
 )
 
@@ -155,12 +165,14 @@ fun IronWillApp(viewModel: IronWillViewModel) {
         val navBackStackEntry by navController.currentBackStackEntryAsState()
         val currentDestination = navBackStackEntry?.destination
         val palette = LocalAppPalette.current
-        val showChrome = currentDestination?.route !in setOf(
+        val currentRoute = currentDestination?.route
+        val showChrome = currentRoute !in setOf(
             Routes.DISCIPLINE_LEVELS,
             Routes.CALENDAR_HEATMAP,
             Routes.PROGRESS_REPORT,
             Routes.SOS,
-            Routes.MY_WHY
+            Routes.MY_WHY,
+            Routes.JOURNAL_EDITOR
         )
 
         fun navigateToTab(route: String) {
@@ -181,7 +193,24 @@ fun IronWillApp(viewModel: IronWillViewModel) {
                     containerColor = Color.Transparent,
                     contentWindowInsets = WindowInsets(0, 0, 0, 0),
                     snackbarHost = {
-                        SnackbarHost(hostState = snackbarHostState)
+                        SnackbarHost(
+                            hostState = snackbarHostState,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                        ) { data ->
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                border = BorderStroke(1.dp, palette.primaryAccent.copy(alpha = 0.55f)),
+                                color = Color.Transparent
+                            ) {
+                                Snackbar(
+                                    snackbarData = data,
+                                    containerColor = palette.surfaceCardElevated,
+                                    contentColor = TextPrimary,
+                                    actionColor = palette.secondaryAccent,
+                                    shape = RoundedCornerShape(16.dp)
+                                )
+                            }
+                        }
                     },
                     bottomBar = {
                         if (showChrome && !useNavigationRail) {
@@ -190,43 +219,49 @@ fun IronWillApp(viewModel: IronWillViewModel) {
                                     color = Color.White.copy(alpha = 0.08f),
                                     thickness = 1.dp
                                 )
-                                NavigationBar(
-                                    containerColor = palette.navBarBg.copy(alpha = 0.96f),
-                                    contentColor = TextPrimary,
-                                    windowInsets = WindowInsets.navigationBars,
-                                    tonalElevation = 0.dp
+                                Surface(
+                                    color = palette.navBarBg.copy(alpha = 0.96f),
+                                    contentColor = TextPrimary
                                 ) {
-                                    bottomNavTabs.forEach { tab ->
-                                        val selected = currentDestination?.hierarchy?.any {
-                                            it.route == tab.route
-                                        } == true
-                                        NavigationBarItem(
-                                            selected = selected,
-                                            onClick = { navigateToTab(tab.route) },
-                                            modifier = Modifier.testTag(tab.testTag),
-                                            icon = {
-                                                Icon(
-                                                    imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                                    contentDescription = tab.label
+                                    NavigationBar(
+                                        containerColor = Color.Transparent,
+                                        contentColor = TextPrimary,
+                                        windowInsets = WindowInsets.navigationBars,
+                                        tonalElevation = 0.dp,
+                                        modifier = Modifier.padding(horizontal = 8.dp)
+                                    ) {
+                                        bottomNavTabs.forEach { tab ->
+                                            val selected = currentDestination?.hierarchy?.any {
+                                                it.route == tab.route
+                                            } == true
+                                            NavigationBarItem(
+                                                selected = selected,
+                                                onClick = { navigateToTab(tab.route) },
+                                                modifier = Modifier.testTag(tab.testTag),
+                                                icon = {
+                                                    Icon(
+                                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                                        contentDescription = tab.label
+                                                    )
+                                                },
+                                                label = {
+                                                    Text(
+                                                        text = tab.label,
+                                                        fontSize = 11.sp,
+                                                        maxLines = 1,
+                                                        softWrap = false,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                },
+                                                colors = NavigationBarItemDefaults.colors(
+                                                    selectedIconColor = palette.primaryAccent,
+                                                    selectedTextColor = palette.secondaryAccent,
+                                                    indicatorColor = palette.primaryAccent.copy(alpha = 0.18f),
+                                                    unselectedIconColor = TextSecondary,
+                                                    unselectedTextColor = TextSecondary
                                                 )
-                                            },
-                                            label = {
-                                                Text(
-                                                    text = tab.label,
-                                                    fontSize = 10.sp,
-                                                    maxLines = 1,
-                                                    softWrap = false,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            },
-                                            colors = NavigationBarItemDefaults.colors(
-                                                selectedIconColor = palette.primaryAccent,
-                                                selectedTextColor = palette.secondaryAccent,
-                                                indicatorColor = palette.primaryAccent.copy(alpha = 0.18f),
-                                                unselectedIconColor = TextSecondary,
-                                                unselectedTextColor = TextSecondary
                                             )
-                                        )
+                                        }
                                     }
                                 }
                             }
@@ -285,7 +320,13 @@ fun IronWillApp(viewModel: IronWillViewModel) {
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
-                                .statusBarsPadding()
+                                .then(
+                                    if (!showChrome) {
+                                        Modifier.statusBarsPadding()
+                                    } else {
+                                        Modifier
+                                    }
+                                )
                                 .then(
                                     if (!showChrome || useNavigationRail) {
                                         Modifier.navigationBarsPadding()
@@ -314,6 +355,7 @@ fun IronWillApp(viewModel: IronWillViewModel) {
                                 composable(Routes.HOME) {
                                     HomeScreen(
                                         uiState = uiState,
+                                        liveTimerStateFlow = viewModel.liveTimerState,
                                         onOpenAchievements = { navigateToTab(Routes.ACHIEVEMENTS) },
                                         onOpenDisciplineLevels = {
                                             navController.navigate(Routes.DISCIPLINE_LEVELS) {
@@ -369,11 +411,10 @@ fun IronWillApp(viewModel: IronWillViewModel) {
                                 composable(Routes.STORY) {
                                     StoryScreen(
                                         uiState = uiState,
-                                        onAddJournalEntry = { title, content, category, mood ->
-                                            viewModel.addJournalEntry(title, content, category, mood)
-                                        },
-                                        onUpdateJournalEntry = { entry ->
-                                            viewModel.updateJournalEntry(entry)
+                                        onOpenJournalEditor = { entryId ->
+                                            navController.navigate(Routes.journalEditor(entryId)) {
+                                                launchSingleTop = true
+                                            }
                                         },
                                         onDeleteJournalEntry = { id ->
                                             viewModel.deleteJournalEntry(id)
@@ -499,6 +540,53 @@ fun IronWillApp(viewModel: IronWillViewModel) {
                                         }
                                     )
                                 }
+
+                                composable(
+                                    route = Routes.JOURNAL_EDITOR,
+                                    arguments = listOf(
+                                        navArgument("entryId") {
+                                            type = NavType.LongType
+                                            defaultValue = -1L
+                                        }
+                                    )
+                                ) { backStackEntry ->
+                                    val rawId = backStackEntry.arguments?.getLong("entryId") ?: -1L
+                                    val targetId = rawId.takeIf { it > 0L }
+                                    val initialEntry = remember(targetId, uiState.journalEntries) {
+                                        targetId?.let { id ->
+                                            uiState.journalEntries.firstOrNull { it.id == id }
+                                        }
+                                    }
+                                    JournalEditorScreen(
+                                        entryId = targetId,
+                                        initialEntry = initialEntry,
+                                        onLoadDraft = { viewModel.loadJournalDraft() },
+                                        onSaveDraft = { title, content, category, mood ->
+                                            viewModel.saveJournalDraft(title, content, category, mood)
+                                        },
+                                        onClearDraft = { viewModel.clearJournalDraft() },
+                                        onSave = { title, content, category, mood ->
+                                            if (initialEntry == null) {
+                                                viewModel.addJournalEntry(title, content, category, mood)
+                                            } else {
+                                                viewModel.updateJournalEntry(
+                                                    initialEntry.copy(
+                                                        title = title.trim().ifEmpty { "Daily Reflection" },
+                                                        content = content.trim(),
+                                                        category = category,
+                                                        mood = mood
+                                                    )
+                                                )
+                                            }
+                                            navController.popBackStack()
+                                        },
+                                        onBack = { navController.popBackStack() }
+                                    )
+                                }
+                            }
+
+                            if (showChrome) {
+                                StatusBarTopScrim(modifier = Modifier.align(Alignment.TopCenter))
                             }
                         }
                     }

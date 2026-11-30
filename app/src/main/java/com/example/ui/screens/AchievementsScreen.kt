@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -40,6 +41,7 @@ import com.example.domain.AchievementDef
 import com.example.domain.DisciplineCatalog
 import com.example.ui.IronWillUiState
 import com.example.ui.components.GlassCard
+import com.example.ui.components.ScrollTopFadeScrim
 import com.example.ui.theme.GoldAccent
 import com.example.ui.theme.LocalAppPalette
 import com.example.ui.theme.SuccessEmerald
@@ -64,6 +66,7 @@ fun AchievementsScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
+            .statusBarsPadding()
             .padding(horizontal = 20.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -71,7 +74,7 @@ fun AchievementsScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 600.dp)
-                .padding(top = 12.dp, bottom = 12.dp)
+                .padding(top = 12.dp, bottom = 8.dp)
         ) {
             Text(
                 text = "Achievements",
@@ -85,14 +88,17 @@ fun AchievementsScreen(
             )
         }
 
-        LazyColumn(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 600.dp)
-                .weight(1f),
-            contentPadding = PaddingValues(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .weight(1f)
         ) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(top = 8.dp, bottom = 88.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
             item {
                 GlassCard(elevated = true) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -162,6 +168,8 @@ fun AchievementsScreen(
                 )
             }
         }
+        ScrollTopFadeScrim(modifier = Modifier.align(Alignment.TopCenter))
+    }
     }
 }
 

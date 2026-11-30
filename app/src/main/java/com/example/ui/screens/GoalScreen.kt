@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -52,10 +53,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.GoalMilestoneEntity
 import com.example.ui.IronWillUiState
 import com.example.ui.components.GlassCard
+import com.example.ui.components.ScrollTopFadeScrim
 import com.example.ui.theme.LocalAppPalette
 import com.example.ui.theme.OutfitFontFamily
 import com.example.ui.theme.SuccessEmerald
@@ -81,6 +84,7 @@ fun GoalScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
+            .statusBarsPadding()
             .padding(horizontal = 20.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -88,20 +92,28 @@ fun GoalScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 600.dp)
-                .padding(top = 12.dp, bottom = 12.dp),
+                .padding(top = 12.dp, bottom = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 12.dp)
+            ) {
                 Text(
                     text = "Target Goals",
                     style = MaterialTheme.typography.headlineMedium,
-                    color = TextPrimary
+                    color = TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = "Set your horizon and conquer milestones",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = TextSecondary
+                    color = TextSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             FilledTonalButton(
@@ -116,57 +128,62 @@ fun GoalScreen(
             ) {
                 Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(4.dp))
-                Text("Custom")
+                Text("Custom", maxLines = 1, softWrap = false)
             }
         }
 
-        LazyColumn(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 600.dp)
-                .weight(1f),
-            contentPadding = PaddingValues(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .weight(1f)
         ) {
-            // ACTIVE GOAL HERO CARD
-            item {
-                GlassCard(elevated = true) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(top = 8.dp, bottom = 88.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                // ACTIVE GOAL HERO CARD
+                item {
+                    GlassCard(elevated = true) {
                         Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(46.dp)
-                                    .clip(CircleShape)
-                                    .background(palette.primaryAccent.copy(alpha = 0.22f)),
-                                contentAlignment = Alignment.Center
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
                             ) {
-                                Icon(
-                                    imageVector = if (isGoalReached) Icons.Rounded.CheckCircle else Icons.Rounded.Flag,
-                                    contentDescription = null,
-                                    tint = if (isGoalReached) SuccessEmerald else palette.primaryAccent
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(46.dp)
+                                        .clip(CircleShape)
+                                        .background(palette.primaryAccent.copy(alpha = 0.22f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = if (isGoalReached) Icons.Rounded.CheckCircle else Icons.Rounded.Flag,
+                                        contentDescription = null,
+                                        tint = if (isGoalReached) SuccessEmerald else palette.primaryAccent
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (isGoalReached) "MILESTONE CONQUERED" else "ACTIVE MILESTONE",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isGoalReached) SuccessEmerald else palette.secondaryAccent
+                                    )
+                                    Text(
+                                        text = uiState.settings.personalMilestoneTitle,
+                                        style = MaterialTheme.typography.titleLarge,
+                                        color = TextPrimary,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column {
-                                Text(
-                                    text = if (isGoalReached) "MILESTONE CONQUERED" else "ACTIVE MILESTONE",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (isGoalReached) SuccessEmerald else palette.secondaryAccent
-                                )
-                                Text(
-                                    text = uiState.settings.personalMilestoneTitle,
-                                    style = MaterialTheme.typography.titleLarge,
-                                    color = TextPrimary
-                                )
-                            }
-                        }
                         IconButton(
                             onClick = { showEditMilestoneDialog = true },
                             modifier = Modifier
@@ -252,6 +269,8 @@ fun GoalScreen(
                 )
             }
         }
+        ScrollTopFadeScrim(modifier = Modifier.align(Alignment.TopCenter))
+    }
     }
 
     if (showAddGoalDialog) {
@@ -331,7 +350,7 @@ private fun GoalItemCard(
                         )
                     }
                     Spacer(modifier = Modifier.width(12.dp))
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -339,7 +358,10 @@ private fun GoalItemCard(
                             Text(
                                 text = goal.title,
                                 style = MaterialTheme.typography.titleMedium,
-                                color = TextPrimary
+                                color = TextPrimary,
+                                modifier = Modifier.weight(1f, fill = false),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
                             if (reached) {
                                 Icon(
